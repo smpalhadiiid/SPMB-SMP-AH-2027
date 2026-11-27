@@ -629,18 +629,40 @@ export async function fetchCbtLiveMonitoringFromSupabase(
   // 6. Fetch Activity Logs dari spmb_app_state
   let activityLogs: CbtActivityLogItem[] = [];
   try {
-    const { data: actData, error: actErr } = await supabase
-      .from('spmb_app_state')
-      .select('payload')
-      .eq('key', isGlobalExam ? 'cbt_activities_7c690ee0-7321-4604-a05d-ea664019bcfc' : getActivitiesStateKey(examId))
-      .maybeSingle();
+    if (isGlobalExam) {
+      const { data: actRows, error: actErr } = await supabase
+        .from('spmb_app_state')
+        .select('key, payload')
+        .like('key', 'cbt_activities_%');
 
-    if (!actErr && Array.isArray(actData?.payload)) {
-      isFromSupabase = true;
-      activityLogs = actData.payload;
-      activeActivitiesCache[examId] = activityLogs;
-    } else if (activeActivitiesCache[examId]) {
-      activityLogs = activeActivitiesCache[examId];
+      if (!actErr && actRows && actRows.length > 0) {
+        isFromSupabase = true;
+        const combined: CbtActivityLogItem[] = [];
+        actRows.forEach((row: any) => {
+          if (Array.isArray(row.payload)) {
+            combined.push(...row.payload);
+          }
+        });
+        combined.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+        activityLogs = combined;
+        activeActivitiesCache[examId] = activityLogs;
+      } else if (activeActivitiesCache[examId]) {
+        activityLogs = activeActivitiesCache[examId];
+      }
+    } else {
+      const { data: actData, error: actErr } = await supabase
+        .from('spmb_app_state')
+        .select('payload')
+        .eq('key', getActivitiesStateKey(examId))
+        .maybeSingle();
+
+      if (!actErr && Array.isArray(actData?.payload)) {
+        isFromSupabase = true;
+        activityLogs = actData.payload;
+        activeActivitiesCache[examId] = activityLogs;
+      } else if (activeActivitiesCache[examId]) {
+        activityLogs = activeActivitiesCache[examId];
+      }
     }
   } catch (err) {
     if (activeActivitiesCache[examId]) {
@@ -657,15 +679,20 @@ export async function fetchCbtLiveMonitoringFromSupabase(
     activitiesByParticipant[act.participantId].push(act);
   });
 
-  // 7. Siapkan Daftar Calon Murid (Kombinasi data lokal & Supabase Database)
+  // 7. Siapkan Daftar Calon Murid (Kombinasi data lokal & selalu sinkronkan status ujian terbaru dari Supabase DB)
   let effectiveStudents = [...allStudents];
-  if (effectiveStudents.length === 0) {
-    try {
-      const { data: dbStudents } = await supabase
-        .from('students')
-        .select('*')
-        .order('full_name', { ascending: true });
-      if (dbStudents && dbStudents.length > 0) {
+  try {
+    const { data: dbStudents, error: dbStdErr } = await supabase
+      .from('students')
+      .select('id, full_name, registration_number, gender, phone, status, is_test_active, test_submitted, diagnostic_score, general_score, religious_score, final_score, test_notes, updated_at')
+      .order('full_name', { ascending: true });
+
+    if (!dbStdErr && dbStudents && dbStudents.length > 0) {
+      isFromSupabase = true;
+      const dbStudentMap = new Map<string, any>();
+      dbStudents.forEach((row: any) => dbStudentMap.set(row.id, row));
+
+      if (effectiveStudents.length === 0) {
         effectiveStudents = dbStudents.map((s: any) => ({
           id: s.id,
           fullName: s.full_name || s.name || '',
@@ -673,24 +700,44 @@ export async function fetchCbtLiveMonitoringFromSupabase(
           gender: s.gender || 'Laki-laki',
           phone: s.phone || '',
           status: s.status || 'draft',
-          isTestActive: Boolean(s.is_test_active),
-          testSubmitted: Boolean(s.test_submitted),
-          diagnosticScore: s.diagnostic_score,
-          generalScore: s.general_score,
-          religiousScore: s.religious_score,
-          finalScore: s.final_score,
+          isTestActive: Boolean(s.is_test_active || (s.test_notes && s.test_notes.includes('[IS_TEST_ACTIVE:true]')) || s.status === 'scheduled_test'),
+          testSubmitted: Boolean(s.test_submitted || (s.test_notes && s.test_notes.includes('[TEST_SUBMITTED:true]')) || s.status === 'test_completed' || (s.final_score !== null && s.final_score !== undefined)),
+          diagnosticScore: s.diagnostic_score !== null && s.diagnostic_score !== undefined ? Number(s.diagnostic_score) : undefined,
+          generalScore: s.general_score !== null && s.general_score !== undefined ? Number(s.general_score) : undefined,
+          religiousScore: s.religious_score !== null && s.religious_score !== undefined ? Number(s.religious_score) : undefined,
+          finalScore: s.final_score !== null && s.final_score !== undefined ? Number(s.final_score) : undefined,
           updatedAt: s.updated_at,
         } as any));
+      } else {
+        effectiveStudents = effectiveStudents.map((std) => {
+          const fresh = dbStudentMap.get(std.id);
+          if (!fresh) return std;
+          return {
+            ...std,
+            status: fresh.status || std.status,
+            isTestActive: Boolean(fresh.is_test_active || (fresh.test_notes && fresh.test_notes.includes('[IS_TEST_ACTIVE:true]')) || fresh.status === 'scheduled_test'),
+            testSubmitted: Boolean(fresh.test_submitted || (fresh.test_notes && fresh.test_notes.includes('[TEST_SUBMITTED:true]')) || fresh.status === 'test_completed' || (fresh.final_score !== null && fresh.final_score !== undefined)),
+            diagnosticScore: fresh.diagnostic_score !== null && fresh.diagnostic_score !== undefined ? Number(fresh.diagnostic_score) : undefined,
+            generalScore: fresh.general_score !== null && fresh.general_score !== undefined ? Number(fresh.general_score) : undefined,
+            religiousScore: fresh.religious_score !== null && fresh.religious_score !== undefined ? Number(fresh.religious_score) : undefined,
+            finalScore: fresh.final_score !== null && fresh.final_score !== undefined ? Number(fresh.final_score) : undefined,
+            updatedAt: fresh.updated_at || std.updatedAt,
+          };
+        });
       }
-    } catch {}
-  }
+    }
+  } catch {}
 
   // Filter keluar peserta yang telah dihapus dari Monitoring Live (Tombstone)
   const deletedMonitoringIds = new Set(getDeletedMonitoringIds());
   effectiveStudents = effectiveStudents.filter((s) => !deletedMonitoringIds.has(s.id));
 
   // Sisipkan peserta yang aktif di sesi live namun belum tercatat di array murid
-  const knownStudentIds = new Set(effectiveStudents.map((s) => s.id));
+  const knownStudentIds = new Set<string>();
+  effectiveStudents.forEach((s) => {
+    if (s.id) knownStudentIds.add(s.id);
+    if (s.registrationNumber) knownStudentIds.add(s.registrationNumber);
+  });
   Object.keys(liveSessions).forEach((sessionId) => {
     if (deletedMonitoringIds.has(sessionId)) return;
     if (!knownStudentIds.has(sessionId)) {
@@ -712,9 +759,9 @@ export async function fetchCbtLiveMonitoringFromSupabase(
   const participants: CbtParticipantLiveStatus[] = effectiveStudents.map((std) => {
     const pId = std.id;
     const session = liveSessions[pId] || liveSessions[std.registrationNumber] || (activeSessionsCache[examId] ? activeSessionsCache[examId][pId] : undefined);
-    
+
     // Hasil ujian dari tabel hasil_ujian atau dari student object
-    const hasil = hasilMap[pId] || (std.finalScore !== undefined ? {
+    const hasil = hasilMap[pId] || (std.finalScore !== undefined && std.finalScore !== null ? {
       id: `hasil_${pId}`,
       ujianId: examId,
       pesertaId: pId,
@@ -738,84 +785,91 @@ export async function fetchCbtLiveMonitoringFromSupabase(
       (session?.connection_status === 'offline' && session?.remaining_seconds === 0)
     );
 
+    // Penting: std.isTestActive hanya menandakan akses/jadwal dibuka oleh admin (belum tentu sudah klik Mulai Ujian)
     const hasStarted = Boolean(
       session ||
       hasil ||
-      std.isTestActive === true ||
+      std.testSubmitted === true ||
+      std.status === 'test_completed' ||
       (answersCountMap[pId] || 0) > 0
     );
 
-    const answeredCount = Math.max(
-      answersCountMap[pId] || 0,
-      session?.answered_count || 0
-    );
+    const answeredCount = hasStarted
+      ? Math.max(answersCountMap[pId] || 0, session?.answered_count || 0)
+      : 0;
 
     const totalQuestions = session?.total_questions || totalExamQuestions || 20;
-    const progressPercentage = Math.min(100, Math.round((answeredCount / totalQuestions) * 100));
+    const progressPercentage = hasStarted
+      ? Math.min(100, Math.round((answeredCount / totalQuestions) * 100))
+      : 0;
 
     // Sisa Waktu Detik
-    let remainingSeconds = session?.remaining_seconds ?? (90 * 60);
-    if (session?.server_end_time) {
+    let remainingSeconds = hasStarted ? (session?.remaining_seconds ?? (90 * 60)) : 0;
+    if (hasStarted && session?.server_end_time) {
       const msLeft = new Date(session.server_end_time).getTime() - Date.now();
       remainingSeconds = Math.max(0, Math.floor(msLeft / 1000));
     }
-    if (isSubmitted) {
+    if (isSubmitted || !hasStarted) {
       remainingSeconds = 0;
     }
 
-    const lastSeenAt = session?.last_seen_at || (hasil ? hasil.tanggalUjian : (std.isTestActive ? std.updatedAt || new Date().toISOString() : null));
+    const lastSeenAt = session?.last_seen_at || (hasil ? hasil.tanggalUjian : null);
 
     let status: CbtMonitoringStatus;
     if (isSubmitted) {
       status = 'SELESAI';
     } else if (!hasStarted) {
       status = 'BELUM_MULAI';
-    } else {
-      if (lastSeenAt) {
-        const { secondsAgo } = formatLastSeen(lastSeenAt);
-        if (secondsAgo < CBT_MONITORING_CONFIG.ACTIVE_THRESHOLD_SEC) {
-          status = 'AKTIF';
-        } else if (secondsAgo <= CBT_MONITORING_CONFIG.INACTIVE_THRESHOLD_SEC) {
-          status = 'TIDAK_AKTIF';
-        } else {
-          status = 'TERPUTUS';
-        }
-      } else if (std.isTestActive) {
+    } else if (lastSeenAt) {
+      const { secondsAgo } = formatLastSeen(lastSeenAt);
+      if (secondsAgo < CBT_MONITORING_CONFIG.ACTIVE_THRESHOLD_SEC) {
         status = 'AKTIF';
+      } else if (secondsAgo <= CBT_MONITORING_CONFIG.INACTIVE_THRESHOLD_SEC) {
+        status = 'TIDAK_AKTIF';
       } else {
-        status = 'BELUM_MULAI';
+        status = 'TERPUTUS';
       }
+    } else {
+      status = 'BELUM_MULAI';
     }
 
-    // Deteksi Technical Attention / Perlu Diperiksa
+    // Deteksi Technical Attention / Perlu Diperiksa (hanya dievaluasi untuk sesi aktif/berjalan setelah reset terakhir)
     const attentionReasons: string[] = [];
+    const resetEventTimestamps = userActivities
+      .filter((a) => a.eventType === 'exam_reset')
+      .map((a) => new Date(a.timestamp || 0).getTime())
+      .filter((t) => !isNaN(t));
+    const latestResetTime = resetEventTimestamps.length > 0 ? Math.max(...resetEventTimestamps) : 0;
+    const postResetActivities = latestResetTime > 0
+      ? userActivities.filter((a) => new Date(a.timestamp || 0).getTime() > latestResetTime)
+      : userActivities;
 
-    // Alasan 1: Sesi terputus / tanpa heartbeat > 2 menit tapi belum selesai
     if (hasStarted && !isSubmitted) {
+      // Alasan 1: Sesi terputus / tanpa heartbeat > 2 menit tapi belum selesai
       if (lastSeenAt) {
         const { secondsAgo } = formatLastSeen(lastSeenAt);
         if (secondsAgo > CBT_MONITORING_CONFIG.ATTENTION_INACTIVE_SEC) {
           attentionReasons.push(`Tidak ada heartbeat selama ${Math.floor(secondsAgo / 60)} menit`);
         }
       }
-    }
 
-    // Alasan 2: Reconnect jaringan berulang
-    const reconnectCount = userActivities.filter((a) => a.eventType === 'network_reconnect' || a.eventType === 'network_offline').length;
-    if (reconnectCount >= 2) {
-      attentionReasons.push(`Terjadi kendala koneksi/reconnect ${reconnectCount} kali`);
-    }
+      // Alasan 2: Reconnect jaringan berulang
+      const reconnectCount = postResetActivities.filter((a) => a.eventType === 'network_reconnect' || a.eventType === 'network_offline').length;
+      if (reconnectCount >= 2) {
+        attentionReasons.push(`Terjadi kendala koneksi/reconnect ${reconnectCount} kali`);
+      }
 
-    // Alasan 3: Tab switch / Window blur terdeteksi
-    const blurCount = userActivities.filter((a) => a.eventType === 'window_blur' || a.eventType === 'tab_switch').length;
-    if (blurCount >= 1) {
-      attentionReasons.push(`Terdeteksi perpindahan jendela/tab ${blurCount} kali`);
-    }
+      // Alasan 3: Tab switch / Window blur terdeteksi
+      const blurCount = postResetActivities.filter((a) => a.eventType === 'window_blur' || a.eventType === 'tab_switch').length;
+      if (blurCount >= 1) {
+        attentionReasons.push(`Terdeteksi perpindahan jendela/tab ${blurCount} kali`);
+      }
 
-    // Alasan 4: Penyimpanan jawaban gagal
-    const failCount = userActivities.filter((a) => a.eventType === 'save_failed').length;
-    if (failCount >= 1) {
-      attentionReasons.push(`Penyimpanan jawaban sempat gagal ${failCount} kali`);
+      // Alasan 4: Penyimpanan jawaban gagal
+      const failCount = postResetActivities.filter((a) => a.eventType === 'save_failed').length;
+      if (failCount >= 1) {
+        attentionReasons.push(`Penyimpanan jawaban sempat gagal ${failCount} kali`);
+      }
     }
 
     const needsAttention = attentionReasons.length > 0;
@@ -830,18 +884,18 @@ export async function fetchCbtLiveMonitoringFromSupabase(
       progressPercentage,
       answeredCount,
       totalQuestions,
-      currentQuestionNumber: session?.current_question || (answeredCount > 0 ? answeredCount : 1),
+      currentQuestionNumber: hasStarted ? (session?.current_question || (answeredCount > 0 ? answeredCount : 1)) : 1,
       remainingSeconds,
       lastSeenAt,
-      serverStartTime: session?.server_start_time || null,
-      serverEndTime: session?.server_end_time || null,
+      serverStartTime: hasStarted ? (session?.server_start_time || null) : null,
+      serverEndTime: hasStarted ? (session?.server_end_time || null) : null,
       isSubmitted,
       score: hasil?.nilaiTotal ?? std.finalScore,
       needsAttention,
       attentionReasons,
       recentActivities: userActivities,
-      connectionStatus: (session?.connection_status as any) || (status === 'AKTIF' ? 'online' : 'offline'),
-      doubtfulCount: doubtfulCountMap[pId] || 0,
+      connectionStatus: (hasStarted ? ((session?.connection_status as any) || (status === 'AKTIF' ? 'online' : 'offline')) : 'offline'),
+      doubtfulCount: hasStarted ? (doubtfulCountMap[pId] || 0) : 0,
     };
   });
 
@@ -938,9 +992,10 @@ export async function ulangUjianPesertaMonitoringLiveSupabase(params: {
   participantId: string;
   examId?: string;
   participantName?: string;
+  registrationNumber?: string;
   activateTestImmediately?: boolean;
 }): Promise<boolean> {
-  const { participantId, examId, participantName, activateTestImmediately = true } = params;
+  const { participantId, examId, participantName, registrationNumber, activateTestImmediately = true } = params;
   if (!participantId) return false;
 
   try {
@@ -949,9 +1004,9 @@ export async function ulangUjianPesertaMonitoringLiveSupabase(params: {
         ? examId
         : '7c690ee0-7321-4604-a05d-ea664019bcfc';
 
-    // 0. Trigger backend API endpoint jika server aktif
+    // 0. Trigger backend API endpoint dan tunggu agar state server & Supabase sinkron sebelum refresh
     try {
-      fetch('/api/cbt/reset-ujian', {
+      await fetch('/api/cbt/reset-ujian', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -968,19 +1023,46 @@ export async function ulangUjianPesertaMonitoringLiveSupabase(params: {
     if (examId && examId !== 'ALL' && examId !== 'ALL_EXAMS' && UUID_REGEX.test(examId)) {
       delAnsQuery = delAnsQuery.eq('ujian_id', examId);
     }
-    await delAnsQuery;
+    const { error: delAnsErr } = await delAnsQuery;
+    if (delAnsErr && (delAnsErr.code === '42703' || delAnsErr.message?.includes('ujian_id'))) {
+      await supabase.from('jawaban_peserta').delete().eq('peserta_id', participantId);
+    }
 
     // 2. Hapus hasil_ujian dari Supabase
     let delHasilQuery = supabase.from('hasil_ujian').delete().eq('peserta_id', participantId);
     if (examId && examId !== 'ALL' && examId !== 'ALL_EXAMS' && UUID_REGEX.test(examId)) {
       delHasilQuery = delHasilQuery.eq('ujian_id', examId);
     }
-    await delHasilQuery;
+    const { error: delHasilErr } = await delHasilQuery;
+    if (delHasilErr && (delHasilErr.code === '42703' || delHasilErr.message?.includes('ujian_id'))) {
+      await supabase.from('hasil_ujian').delete().eq('peserta_id', participantId);
+    }
 
     // 3. Hapus log_ujian dari Supabase
     await supabase.from('log_ujian').delete().eq('peserta_id', participantId);
 
-    // 4. Reset status & skor pada tabel students agar siswa bisa mulai dari awal (1 kesempatan baru)
+    // 4. Reset status, test_notes & skor pada tabel students agar siswa kembali ke status Belum Ujian namun tetap boleh ujian ulang
+    let cleanedTestNotes: string | null = activateTestImmediately === true ? '[IS_TEST_ACTIVE:true]' : null;
+    try {
+      const { data: stdRow } = await supabase
+        .from('students')
+        .select('test_notes')
+        .eq('id', participantId)
+        .maybeSingle();
+
+      if (stdRow?.test_notes) {
+        const baseNotes = String(stdRow.test_notes)
+          .replace(/\[TEST_SUBMITTED:(true|false)\]/g, '')
+          .replace(/\[IS_TEST_ACTIVE:(true|false)\]/g, '')
+          .trim();
+        if (activateTestImmediately === true) {
+          cleanedTestNotes = baseNotes ? `${baseNotes} [IS_TEST_ACTIVE:true]` : '[IS_TEST_ACTIVE:true]';
+        } else {
+          cleanedTestNotes = baseNotes || null;
+        }
+      }
+    } catch {}
+
     await supabase
       .from('students')
       .update({
@@ -991,54 +1073,78 @@ export async function ulangUjianPesertaMonitoringLiveSupabase(params: {
         test_submitted: false,
         is_test_active: activateTestImmediately === true,
         status: 'scheduled_test',
+        test_notes: cleanedTestNotes,
         updated_at: new Date().toISOString(),
       })
       .eq('id', participantId);
 
-    // 5. Bersihkan session dari spmb_app_state
+    // 5. Bersihkan seluruh session & activity log anomali peserta di spmb_app_state (lintas seluruh jadwal ujian)
     try {
-      const { data: curState } = await supabase
+      const { data: allCbtStateRows } = await supabase
         .from('spmb_app_state')
-        .select('payload')
-        .eq('key', getSessionsStateKey(examTargetId))
-        .maybeSingle();
+        .select('key, payload')
+        .like('key', 'cbt_%');
 
-      if (curState?.payload && typeof curState.payload === 'object') {
-        const updated = { ...curState.payload };
-        delete updated[participantId];
-        await supabase.from('spmb_app_state').upsert({
-          key: getSessionsStateKey(examTargetId),
-          payload: updated,
-          updated_at: new Date().toISOString(),
-        });
-      }
-
-      const { data: globalState } = await supabase
-        .from('spmb_app_state')
-        .select('payload')
-        .eq('key', 'cbt_live_all_sessions')
-        .maybeSingle();
-
-      if (globalState?.payload && typeof globalState.payload === 'object') {
-        const updatedGlobal = { ...globalState.payload };
-        delete updatedGlobal[participantId];
-        await supabase.from('spmb_app_state').upsert({
-          key: 'cbt_live_all_sessions',
-          payload: updatedGlobal,
-          updated_at: new Date().toISOString(),
-        });
+      if (allCbtStateRows && allCbtStateRows.length > 0) {
+        const upsertPromises: PromiseLike<any>[] = [];
+        for (const row of allCbtStateRows) {
+          if (
+            (row.key.startsWith('cbt_sessions_') || row.key === 'cbt_live_all_sessions') &&
+            row.payload &&
+            typeof row.payload === 'object' &&
+            !Array.isArray(row.payload)
+          ) {
+            const hasById = Object.prototype.hasOwnProperty.call(row.payload, participantId);
+            const hasByReg = Boolean(registrationNumber && Object.prototype.hasOwnProperty.call(row.payload, registrationNumber));
+            if (hasById || hasByReg) {
+              const updated = { ...row.payload };
+              delete updated[participantId];
+              if (registrationNumber) delete updated[registrationNumber];
+              upsertPromises.push(
+                supabase.from('spmb_app_state').upsert({
+                  key: row.key,
+                  payload: updated,
+                  updated_at: new Date().toISOString(),
+                })
+              );
+            }
+          } else if (row.key.startsWith('cbt_activities_') && Array.isArray(row.payload)) {
+            const filtered = row.payload.filter((item: any) => item?.participantId !== participantId);
+            if (filtered.length !== row.payload.length) {
+              upsertPromises.push(
+                supabase.from('spmb_app_state').upsert({
+                  key: row.key,
+                  payload: filtered,
+                  updated_at: new Date().toISOString(),
+                })
+              );
+            }
+          }
+        }
+        if (upsertPromises.length > 0) {
+          await Promise.all(upsertPromises);
+        }
       }
     } catch (e) {
       console.warn('Clear session state notice:', e);
     }
 
-    // 6. Bersihkan memori cache
-    if (activeSessionsCache[examTargetId]) {
-      delete activeSessionsCache[examTargetId][participantId];
-    }
-    if (activeSessionsCache['GLOBAL']) {
-      delete activeSessionsCache['GLOBAL'][participantId];
-    }
+    // 6. Bersihkan seluruh memori cache sesi dan aktivitas peserta
+    Object.keys(activeSessionsCache).forEach((cacheKey) => {
+      if (activeSessionsCache[cacheKey]) {
+        delete activeSessionsCache[cacheKey][participantId];
+        if (registrationNumber) {
+          delete activeSessionsCache[cacheKey][registrationNumber];
+        }
+      }
+    });
+    Object.keys(activeActivitiesCache).forEach((cacheKey) => {
+      if (Array.isArray(activeActivitiesCache[cacheKey])) {
+        activeActivitiesCache[cacheKey] = activeActivitiesCache[cacheKey].filter(
+          (item) => item?.participantId !== participantId
+        );
+      }
+    });
 
     // 7. Hapus dari tombstone (baik monitoring maupun hasil) agar calon murid dapat aktif kembali
     removeDeletedMonitoringId(participantId);
@@ -1048,7 +1154,7 @@ export async function ulangUjianPesertaMonitoringLiveSupabase(params: {
     clearCbtExamSession(examTargetId, participantId);
     if (typeof window !== 'undefined') {
       try {
-        for (let i = 0; i < localStorage.length; i++) {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
           const k = localStorage.key(i);
           if (k && k.includes(participantId)) {
             if (k.startsWith('spmb_cbt_session_') || k.startsWith('spmb_cbt_answers_')) {
@@ -1059,19 +1165,20 @@ export async function ulangUjianPesertaMonitoringLiveSupabase(params: {
       } catch {}
     }
 
-    // 9. Catat aktivitas audit Ulang Ujian
+    // 9. Catat aktivitas audit Ulang Ujian (isSuspicious: false agar status pemeriksaan tetap Normal)
     await recordCbtActivityLogSupabase({
       examId: examTargetId,
       participantId,
       participantName: participantName || participantId,
       eventType: 'exam_reset',
       title: 'Ujian Diulang oleh Panitia',
-      description: `Panitia telah mereset sesi dan mengizinkan ${participantName || 'peserta'} untuk mengikuti ujian ulang (retest).`,
+      description: `Panitia telah mereset sesi sehingga status ${participantName || 'peserta'} kembali ke Belum Ujian dan diizinkan ujian ulang.`,
+      isSuspicious: false,
     });
 
     // 10. Dispatch event real-time ke window
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('cbt_exam_reset', { detail: { participantId, examId } }));
+      window.dispatchEvent(new CustomEvent('cbt_exam_reset', { detail: { participantId, examId, activateTestImmediately } }));
       window.dispatchEvent(new CustomEvent('cbt_monitoring_updated'));
       window.dispatchEvent(new CustomEvent('cbt_hasil_updated'));
       window.dispatchEvent(new CustomEvent('spmb_student_updated', { detail: { id: participantId } }));
@@ -1256,3 +1363,44 @@ export async function hapusSemuaPesertaMonitoringLiveSupabase(examId?: string): 
     return false;
   }
 }
+
+/**
+ * Cek ke Supabase apakah peserta memiliki event exam_reset yang lebih baru daripada waktu mulai sesi lokal.
+ * Mencegah browser peserta memulihkan / auto-submit sesi lama yang sudah direset admin (Ulang Ujian).
+ */
+export async function checkIfParticipantExamReset(
+  participantId: string,
+  sessionStartIso?: string
+): Promise<boolean> {
+  if (!participantId) return false;
+  try {
+    const { data: actRows, error } = await supabase
+      .from('spmb_app_state')
+      .select('payload')
+      .like('key', 'cbt_activities_%');
+
+    if (error || !actRows) return false;
+
+    const sessionStartMs = sessionStartIso ? new Date(sessionStartIso).getTime() : 0;
+    let latestResetMs = 0;
+
+    actRows.forEach((row: any) => {
+      if (Array.isArray(row.payload)) {
+        row.payload.forEach((act: any) => {
+          if (act?.participantId === participantId && act?.eventType === 'exam_reset' && act?.timestamp) {
+            const ts = new Date(act.timestamp).getTime();
+            if (!isNaN(ts) && ts > latestResetMs) {
+              latestResetMs = ts;
+            }
+          }
+        });
+      }
+    });
+
+    if (latestResetMs === 0) return false;
+    return sessionStartMs > 0 ? latestResetMs > sessionStartMs : true;
+  } catch {
+    return false;
+  }
+}
+

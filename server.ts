@@ -1778,7 +1778,25 @@ app.post('/api/cbt/reset-ujian', async (req: Request, res: Response) => {
     // 3. Hapus log_ujian
     await sb.from('log_ujian').delete().eq('peserta_id', participantId);
 
-    // 4. Update tabel students: kosongkan skor, buka kunci ujian (test_submitted: false, is_test_active: true)
+    // 4. Update tabel students: kosongkan skor, bersihkan test_notes, buka kunci ujian
+    let cleanedNotes: string | null = activateTestImmediately === true ? '[IS_TEST_ACTIVE:true]' : null;
+    try {
+      const { data: existingStd } = await sb
+        .from('students')
+        .select('test_notes')
+        .eq('id', participantId)
+        .maybeSingle();
+      if (existingStd?.test_notes) {
+        const baseNotes = String(existingStd.test_notes)
+          .replace(/\[TEST_SUBMITTED:(true|false)\]/g, '')
+          .replace(/\[IS_TEST_ACTIVE:(true|false)\]/g, '')
+          .trim();
+        cleanedNotes = activateTestImmediately === true
+          ? (baseNotes ? `${baseNotes} [IS_TEST_ACTIVE:true]` : '[IS_TEST_ACTIVE:true]')
+          : (baseNotes || null);
+      }
+    } catch {}
+
     const { error: stdErr } = await sb
       .from('students')
       .update({
@@ -1789,6 +1807,7 @@ app.post('/api/cbt/reset-ujian', async (req: Request, res: Response) => {
         test_submitted: false,
         is_test_active: activateTestImmediately === true,
         status: 'scheduled_test',
+        test_notes: cleanedNotes,
         updated_at: new Date().toISOString(),
       })
       .eq('id', participantId);
@@ -1797,7 +1816,7 @@ app.post('/api/cbt/reset-ujian', async (req: Request, res: Response) => {
       console.warn('Warning updating student for exam reset:', stdErr.message);
     }
 
-    // 5. Bersihkan session dari spmb_app_state jika ada
+    // 5. Bersihkan session & activity log lama peserta dari spmb_app_state jika ada
     try {
       const { data: stateRows } = await sb
         .from('spmb_app_state')
@@ -1814,6 +1833,15 @@ app.post('/api/cbt/reset-ujian', async (req: Request, res: Response) => {
               payload: updated,
               updated_at: new Date().toISOString(),
             });
+          } else if (row.key.startsWith('cbt_activities_') && Array.isArray(row.payload)) {
+            const filtered = row.payload.filter((item: any) => item?.participantId !== participantId);
+            if (filtered.length !== row.payload.length) {
+              await sb.from('spmb_app_state').upsert({
+                key: row.key,
+                payload: filtered,
+                updated_at: new Date().toISOString(),
+              });
+            }
           }
         }
       }

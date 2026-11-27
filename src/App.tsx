@@ -375,6 +375,56 @@ export default function App() {
     };
   }, []);
 
+  // Keep App students state synchronized when Admin resets a CBT exam or updates a student externally
+  useEffect(() => {
+    const handleCbtExamResetSync = (e: any) => {
+      const pId = e?.detail?.participantId;
+      const activateTestImmediately = e?.detail?.activateTestImmediately !== false;
+      if (pId) {
+        setStudents(prev =>
+          prev.map(s =>
+            s.id === pId || s.registrationNumber === pId
+              ? {
+                  ...s,
+                  diagnosticScore: undefined,
+                  generalScore: undefined,
+                  religiousScore: undefined,
+                  finalScore: undefined,
+                  testSubmitted: false,
+                  isTestActive: activateTestImmediately,
+                  status: 'scheduled_test',
+                }
+              : s
+          )
+        );
+      }
+      StudentRepository.list()
+        .then(res => {
+          if (!res.error && res.data) {
+            setStudents(res.data);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const handleStudentUpdatedSync = () => {
+      StudentRepository.list()
+        .then(res => {
+          if (!res.error && res.data) {
+            setStudents(res.data);
+          }
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('cbt_exam_reset', handleCbtExamResetSync);
+    window.addEventListener('spmb_student_updated', handleStudentUpdatedSync);
+    return () => {
+      window.removeEventListener('cbt_exam_reset', handleCbtExamResetSync);
+      window.removeEventListener('spmb_student_updated', handleStudentUpdatedSync);
+    };
+  }, []);
+
   // Auto-sync filled quota counts with assigned students in public.students
   useEffect(() => {
     if (students && classQuotas && classQuotas.length > 0) {

@@ -17,12 +17,13 @@ import {
   fetchHasilUjianSupabase,
   saveLogUjianSupabase,
 } from '../../services/cbtSupabaseService';
-import { shuffleArray, saveCbtExamSession, getCbtExamSession } from '../../utils/cbtStorage';
+import { shuffleArray, saveCbtExamSession, getCbtExamSession, clearCbtExamSession } from '../../utils/cbtStorage';
 import { generateExamResultPDF } from '../../utils/pdfGenerator';
 import { getStoredSchoolInfo } from '../../utils/storage';
 import {
   sendCbtHeartbeatSupabase,
   recordCbtActivityLogSupabase,
+  checkIfParticipantExamReset,
   CBT_MONITORING_CONFIG,
 } from '../../services/cbtMonitoringService';
 
@@ -87,9 +88,21 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
       return;
     }
 
-    // Try loading local cached session if available
-    const cached = getCbtExamSession(activeUjian.id, student.id) as any;
-    if (cached && !cached.isCompleted) {
+    let isCancelled = false;
+
+    const restoreSessionIfValid = async () => {
+      const cached = getCbtExamSession(activeUjian.id, student.id) as any;
+      if (!cached || cached.isCompleted) return;
+
+      const wasResetByAdmin = await checkIfParticipantExamReset(student.id, cached.serverStartTime);
+      if (isCancelled) return;
+
+      if (wasResetByAdmin) {
+        clearCbtExamSession(activeUjian.id, student.id);
+        setExamSession(null);
+        return;
+      }
+
       // Re-calculate remaining seconds against serverEndTime if available
       if (cached.serverEndTime) {
         const msLeft = new Date(cached.serverEndTime).getTime() - Date.now();
@@ -113,7 +126,12 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
         description: 'Sesi ujian berhasil dipulihkan dari server.',
         questionNumber: (cached.currentIndex || 0) + 1,
       });
-    }
+    };
+
+    restoreSessionIfValid();
+    return () => {
+      isCancelled = true;
+    };
   }, [activeUjian?.id, existingHasil]);
 
   // Window Focus, Blur, & Network Activity Detection

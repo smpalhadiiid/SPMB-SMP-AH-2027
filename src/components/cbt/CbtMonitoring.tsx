@@ -88,20 +88,63 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
 
   const handleConfirmUlangUjian = async () => {
     if (!selectedParticipantToReset) return;
+    const target = selectedParticipantToReset;
     setIsProcessingAction(true);
     try {
       const success = await ulangUjianPesertaMonitoringLiveSupabase({
-        participantId: selectedParticipantToReset.participantId,
-        examId: selectedParticipantToReset.examId || selectedUjianId,
-        participantName: selectedParticipantToReset.fullName,
+        participantId: target.participantId,
+        examId: target.examId || selectedUjianId,
+        participantName: target.fullName,
+        registrationNumber: target.registrationNumber,
       });
 
       if (success) {
+        // Optimistic update: ubah status peserta yang diulang langsung menjadi Belum Ujian (BELUM_MULAI) & Normal
+        setParticipants((prev) => {
+          const updatedList = prev.map((p) =>
+            p.participantId === target.participantId
+              ? {
+                  ...p,
+                  status: 'BELUM_MULAI' as const,
+                  progressPercentage: 0,
+                  answeredCount: 0,
+                  currentQuestionNumber: 1,
+                  remainingSeconds: 0,
+                  lastSeenAt: null,
+                  serverStartTime: null,
+                  serverEndTime: null,
+                  isSubmitted: false,
+                  score: undefined,
+                  needsAttention: false,
+                  attentionReasons: [],
+                  connectionStatus: 'offline' as const,
+                  doubtfulCount: 0,
+                }
+              : p
+          );
+          setSummary((prevSummary) =>
+            prevSummary
+              ? {
+                  ...prevSummary,
+                  totalParticipants: updatedList.length,
+                  activeCount: updatedList.filter((p) => p.status === 'AKTIF').length,
+                  notStartedCount: updatedList.filter((p) => p.status === 'BELUM_MULAI').length,
+                  finishedCount: updatedList.filter((p) => p.status === 'SELESAI').length,
+                  inactiveCount: updatedList.filter((p) => p.status === 'TIDAK_AKTIF').length,
+                  disconnectedCount: updatedList.filter((p) => p.status === 'TERPUTUS').length,
+                  needsAttentionCount: updatedList.filter((p) => p.needsAttention).length,
+                  lastUpdated: new Date().toISOString(),
+                }
+              : prevSummary
+          );
+          return updatedList;
+        });
+
         setActionFeedback({
           type: 'success',
-          message: `Berhasil mereset sesi! Peserta ${selectedParticipantToReset.fullName} kini diizinkan ujian ulang (retest) dari soal no. 1 dengan timer penuh.`,
+          message: `Berhasil mereset sesi! Status ${target.fullName} langsung kembali ke Belum Ujian dan diizinkan ujian ulang dari soal no. 1.`,
         });
-        if (selectedParticipant?.participantId === selectedParticipantToReset.participantId) {
+        if (selectedParticipant?.participantId === target.participantId) {
           setSelectedParticipant(null);
         }
         await refreshMonitoringData(true);
@@ -583,7 +626,7 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
           </div>
         </button>
 
-        {/* ⚪ Belum Mulai */}
+        {/* ⚪ Belum Ujian */}
         <button
           type="button"
           onClick={() => {
@@ -600,7 +643,7 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
             filterStatus === 'BELUM_MULAI' ? 'text-slate-200' : 'text-slate-600'
           }`}>
             <span className="w-2 h-2 rounded-full bg-slate-400" />
-            <span>Belum Mulai</span>
+            <span>Belum Ujian</span>
           </div>
           <div className={`text-2xl font-black ${
             filterStatus === 'BELUM_MULAI' ? 'text-white' : 'text-slate-700'
@@ -738,7 +781,7 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
                 <option value="AKTIF">🟢 Aktif ({participants.filter(p => p.status === 'AKTIF').length})</option>
                 <option value="TIDAK_AKTIF">🟡 Tidak Aktif ({participants.filter(p => p.status === 'TIDAK_AKTIF').length})</option>
                 <option value="TERPUTUS">🔴 Terputus ({participants.filter(p => p.status === 'TERPUTUS').length})</option>
-                <option value="BELUM_MULAI">⚪ Belum Mulai ({participants.filter(p => p.status === 'BELUM_MULAI').length})</option>
+                <option value="BELUM_MULAI">⚪ Belum Ujian ({participants.filter(p => p.status === 'BELUM_MULAI').length})</option>
                 <option value="SELESAI">🔵 Selesai ({participants.filter(p => p.status === 'SELESAI').length})</option>
               </select>
             </div>
@@ -896,7 +939,7 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
                         {p.status === 'BELUM_MULAI' && (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-bold text-[10px]">
                             <span className="w-2 h-2 rounded-full bg-slate-400" />
-                            ⚪ Belum Mulai
+                            ⚪ Belum Ujian
                           </span>
                         )}
                         {p.status === 'SELESAI' && (
@@ -1037,6 +1080,16 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
                   {selectedParticipant.status === 'SELESAI' && (
                     <span className="px-2 py-0.5 bg-blue-100 text-blue-800 text-[10px] font-extrabold rounded-full">
                       🔵 SELESAI
+                    </span>
+                  )}
+                  {selectedParticipant.status === 'BELUM_MULAI' && (
+                    <span className="px-2 py-0.5 bg-slate-200 text-slate-700 text-[10px] font-extrabold rounded-full">
+                      ⚪ BELUM UJIAN
+                    </span>
+                  )}
+                  {selectedParticipant.status === 'TERPUTUS' && (
+                    <span className="px-2 py-0.5 bg-rose-100 text-rose-800 text-[10px] font-extrabold rounded-full">
+                      🔴 TERPUTUS
                     </span>
                   )}
                 </div>
@@ -1332,7 +1385,11 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
                     ? '🔵 Selesai Ujian'
                     : selectedParticipantToReset.status === 'AKTIF'
                     ? '🟢 Sedang Aktif Ujian'
-                    : selectedParticipantToReset.status}
+                    : selectedParticipantToReset.status === 'TERPUTUS'
+                    ? '🔴 Terputus'
+                    : selectedParticipantToReset.status === 'TIDAK_AKTIF'
+                    ? '🟡 Tidak Aktif'
+                    : '⚪ Belum Ujian'}
                 </span>
               </div>
               <div className="flex justify-between">
