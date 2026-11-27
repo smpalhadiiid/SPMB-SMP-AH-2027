@@ -6,6 +6,7 @@
 import { supabase } from '../utils/supabaseClient';
 import { StudentData, AdmissionStatus } from '../types';
 import { fetchStudentCredentialsFromSupabase, saveStudentAccountCredentials, getStudentCredentials } from '../utils/studentCredentials';
+import { isDemoStudentRecord } from '../utils/storage';
 
 export const VALID_STUDENT_DB_COLUMNS = new Set([
   'id',
@@ -452,7 +453,7 @@ function cleanLocalStudentCache(id: string): void {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          const filtered = parsed.filter((s: any) => s.id !== id && s.registrationNumber !== id && !s.id?.startsWith('std_00'));
+          const filtered = parsed.filter((s: any) => s.id !== id && s.registrationNumber !== id && !isDemoStudentRecord(s));
           window.localStorage.setItem('alhadiid_spmb_students', JSON.stringify(filtered));
         }
       }
@@ -462,7 +463,7 @@ function cleanLocalStudentCache(id: string): void {
       if (rawUsers) {
         const parsedUsers = JSON.parse(rawUsers);
         if (Array.isArray(parsedUsers)) {
-          const filteredUsers = parsedUsers.filter((u: any) => u.id !== id && !u.id?.startsWith('std_00'));
+          const filteredUsers = parsedUsers.filter((u: any) => u.id !== id && !isDemoStudentRecord(u));
           window.localStorage.setItem('alhadiid_spmb_users_db', JSON.stringify(filteredUsers));
         }
       }
@@ -471,7 +472,7 @@ function cleanLocalStudentCache(id: string): void {
       const rawCurr = window.localStorage.getItem('alhadiid_spmb_current_user');
       if (rawCurr) {
         const parsedCurr = JSON.parse(rawCurr);
-        if (parsedCurr && (parsedCurr.id === id || parsedCurr.id?.startsWith('std_00') || parsedCurr.email === 'fathan.alkhatiri@gmail.com')) {
+        if (parsedCurr && (parsedCurr.id === id || isDemoStudentRecord(parsedCurr))) {
           window.localStorage.removeItem('alhadiid_spmb_current_user');
         }
       }
@@ -599,12 +600,14 @@ export const StudentRepository = {
         console.warn('StudentRepository.list users notice:', uErr);
       }
 
-      const mapped = (data || []).map(row => {
-        const s = mapRowToStudent(row, credsMap, userMap);
-        const hu = hasilMap.get(s.id);
-        return mergeHasilUjianIntoStudent(s, hu);
-      });
-      return { data: mapped, count: count || mapped.length, error: null };
+      const mapped = (data || [])
+        .map(row => {
+          const s = mapRowToStudent(row, credsMap, userMap);
+          const hu = hasilMap.get(s.id);
+          return mergeHasilUjianIntoStudent(s, hu);
+        })
+        .filter(s => !isDemoStudentRecord(s));
+      return { data: mapped, count: mapped.length, error: null };
     } catch (err: any) {
       return { data: [], count: 0, error: err instanceof Error ? err : new Error(String(err)) };
     }

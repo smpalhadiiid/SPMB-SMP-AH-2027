@@ -2,13 +2,14 @@ import React, { useState, useRef } from 'react';
 import Swal from 'sweetalert2';
 import {
   X, Upload, Download, FileSpreadsheet, CheckCircle2, AlertTriangle, AlertCircle,
-  RefreshCw, Check, ArrowRight, FileCheck2, User, Users, Info, Sparkles
+  RefreshCw, Check, ArrowRight, FileCheck2, User, Users, Info, Sparkles, Key
 } from 'lucide-react';
 import { StudentData, SchoolInfo } from '../types';
 import {
   parseStudentsFromExcel,
   downloadStudentExcelTemplate,
   exportStudentsToExcel,
+  exportStudentAccountsToExcel,
   StudentExcelParseResult,
   ParsedStudentRow,
 } from '../utils/studentExcelService';
@@ -262,6 +263,32 @@ export const StudentExcelModal: React.FC<StudentExcelModalProps> = ({
       icon: 'success',
       title: 'File Excel Berhasil Diunduh!',
       text: `${listToExport.length} data calon murid berhasil diekspor ke format Excel (.xlsx).`,
+      timer: 2500,
+      showConfirmButton: false,
+    });
+  };
+
+  // Execute Export Akun Calon Murid (Nama, Asal Sekolah, Username via No. Registrasi, Password)
+  const handleExecuteExportAccounts = async () => {
+    const listToExport = exportScope === 'filtered' && filteredStudents ? filteredStudents : students;
+
+    if (listToExport.length === 0) {
+      Swal.fire({
+        icon: 'warning',
+        title: 'Data Kosong',
+        text: 'Tidak ada akun calon murid yang dapat diunduh.',
+      });
+      return;
+    }
+
+    const totalExported = await exportStudentAccountsToExcel(listToExport, schoolInfo, {
+      filterLabel: exportScope === 'filtered' ? 'Data Terfilter (Hasil Pencarian / Kategori)' : 'Seluruh Pendaftar',
+    });
+
+    Swal.fire({
+      icon: 'success',
+      title: 'Akun Calon Murid Diunduh!',
+      text: `${totalExported} akun calon murid (Nama, Asal Sekolah, Username No. Registrasi, Password) berhasil diekspor ke Excel (.xlsx).`,
       timer: 2500,
       showConfirmButton: false,
     });
@@ -735,7 +762,7 @@ export const StudentExcelModal: React.FC<StudentExcelModalProps> = ({
               </div>
 
               {/* Action Button */}
-              <div className="flex items-center justify-end gap-3 pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
                   onClick={onClose}
@@ -746,8 +773,20 @@ export const StudentExcelModal: React.FC<StudentExcelModalProps> = ({
 
                 <button
                   type="button"
+                  onClick={handleExecuteExportAccounts}
+                  className="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs rounded-xl shadow-md transition-all flex items-center gap-2 border border-amber-400 cursor-pointer"
+                  title="Unduh file Excel khusus akun login: Nama Calon Murid, Asal Sekolah, Username (No. Registrasi), Password"
+                >
+                  <Key className="w-4 h-4" />
+                  <span>
+                    Download Akun Murid ({exportScope === 'filtered' && filteredStudents ? filteredStudents.length : students.length})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleExecuteExport}
-                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all flex items-center gap-2 border border-emerald-500"
+                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all flex items-center gap-2 border border-emerald-500 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   <span>

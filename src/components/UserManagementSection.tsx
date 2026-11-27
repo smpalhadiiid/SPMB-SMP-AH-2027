@@ -1,19 +1,21 @@
 import React, { useState, useEffect } from 'react';
-import { UserAccount, UserRole, StudentData } from '../types';
-import { getUsersDb, saveUserToDb, deleteUserFromDb, cacheUsersDbOnly, setCurrentUser } from '../utils/storage';
+import { UserAccount, UserRole, StudentData, SchoolInfo } from '../types';
+import { getUsersDb, saveUserToDb, deleteUserFromDb, cacheUsersDbOnly, setCurrentUser, getStoredSchoolInfo } from '../utils/storage';
 import { signUpWithSupabase, updateUserAccountCredentials, fetchUsersDbFromSupabase } from '../utils/supabaseClient';
+import { exportStudentAccountsToExcel } from '../utils/studentExcelService';
 import { UserProfileRepository } from '../repositories/UserProfileRepository';
 import { StudentRepository } from '../repositories/StudentRepository';
 import Swal from 'sweetalert2';
 import {
   Users, UserPlus, Shield, ShieldAlert, ShieldCheck, GraduationCap,
   Search, Filter, Edit, Trash2, Key, RefreshCw, CheckCircle2, XCircle,
-  Mail, Phone, Lock, Calendar, AlertCircle, Database, Check, X
+  Mail, Phone, Lock, Calendar, AlertCircle, Database, Check, X, Download
 } from 'lucide-react';
 
 interface UserManagementSectionProps {
   currentUser: UserAccount;
   students: StudentData[];
+  schoolInfo?: SchoolInfo;
   onUpdateStudents: (updated: StudentData[]) => void;
   onRefreshAllData?: () => void;
   onNavigateToDefaultCredentials?: () => void;
@@ -22,6 +24,7 @@ interface UserManagementSectionProps {
 export const UserManagementSection: React.FC<UserManagementSectionProps> = ({
   currentUser,
   students,
+  schoolInfo,
   onUpdateStudents,
   onRefreshAllData,
   onNavigateToDefaultCredentials,
@@ -384,7 +387,20 @@ export const UserManagementSection: React.FC<UserManagementSectionProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={async () => {
+              const total = await exportStudentAccountsToExcel(students, schoolInfo || getStoredSchoolInfo());
+              setSuccessMsg(`Berhasil mengunduh ${total} akun calon murid (Nama, Asal Sekolah, Username No. Registrasi, Password).`);
+            }}
+            disabled={students.length === 0}
+            className="px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-2 cursor-pointer"
+            title="Download Akun Calon Murid (.xlsx): Nama Calon Murid, Asal Sekolah, Username (No. Registrasi), Password"
+          >
+            <Download className="w-4 h-4" />
+            <span>Download Akun Murid ({students.length})</span>
+          </button>
           <button
             onClick={handleRefreshFromSupabase}
             disabled={isLoadingUsers}

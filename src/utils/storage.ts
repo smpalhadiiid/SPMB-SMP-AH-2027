@@ -76,6 +76,49 @@ export function safeRemoveItem(key: string): void {
   }
 }
 
+const DEMO_STUDENT_IDS = new Set([
+  'std_001',
+  'std_002',
+  'std_003',
+  'std_004',
+  'std_005',
+  'std_006',
+  'std_demo_athifah_live',
+]);
+
+const DEMO_STUDENT_EMAILS = new Set([
+  'fathan.alkhatiri@gmail.com',
+  'aisyah.zahra@gmail.com',
+  'rayhan.pratama@gmail.com',
+  'fatimah.azzahra@gmail.com',
+  'bilal.ramadhan@gmail.com',
+  'keisha.kanaya@gmail.com',
+]);
+
+export function isDemoStudentRecord(record: {
+  id?: string | null;
+  userEmail?: string | null;
+  email?: string | null;
+} | null | undefined): boolean {
+  if (!record) return false;
+  const id = (record.id || '').trim();
+  const email = (record.userEmail || record.email || '').trim().toLowerCase();
+  if (
+    id &&
+    (DEMO_STUDENT_IDS.has(id) ||
+      id.startsWith('std_00') ||
+      id.startsWith('std_demo') ||
+      id.startsWith('dummy_') ||
+      id.startsWith('peserta_cbt_'))
+  ) {
+    return true;
+  }
+  if (email && DEMO_STUDENT_EMAILS.has(email)) {
+    return true;
+  }
+  return false;
+}
+
 export function getStoredStudents(): StudentData[] {
   const data = safeGetItem(KEYS.STUDENTS);
   if (!data) {
@@ -84,9 +127,7 @@ export function getStoredStudents(): StudentData[] {
   try {
     const parsed = JSON.parse(data);
     if (Array.isArray(parsed)) {
-      // Filter out legacy demo student accounts if present
-      const cleaned = parsed.filter((s) => !s.id.startsWith('std_00') && s.userEmail !== 'fathan.alkhatiri@gmail.com');
-      return cleaned;
+      return parsed.filter((s) => !isDemoStudentRecord(s));
     }
     return [];
   } catch {
@@ -95,8 +136,9 @@ export function getStoredStudents(): StudentData[] {
 }
 
 export function saveStudents(students: StudentData[]): void {
-  safeSetItem(KEYS.STUDENTS, JSON.stringify(students));
-  updateClassQuotaCounts(students);
+  const cleaned = (students || []).filter((s) => !isDemoStudentRecord(s));
+  safeSetItem(KEYS.STUDENTS, JSON.stringify(cleaned));
+  updateClassQuotaCounts(cleaned);
 }
 
 export function getStoredClassQuotas(): ClassQuota[] {
@@ -270,8 +312,8 @@ export function getCurrentUser(): UserAccount | null {
     const user: UserAccount = JSON.parse(data);
     if (!user || typeof user !== 'object') return null;
 
-    // Invalidate deleted / tombstoned student sessions
-    if (user.id?.startsWith('std_00') || user.email === 'fathan.alkhatiri@gmail.com') {
+    // Invalidate deleted / tombstoned demo student sessions
+    if (isDemoStudentRecord(user)) {
       safeRemoveItem(KEYS.CURRENT_USER);
       return null;
     }
@@ -293,7 +335,7 @@ export function getCurrentUser(): UserAccount | null {
 }
 
 export function setCurrentUser(user: UserAccount | null): void {
-  if (!user || user.id?.startsWith('std_00') || user.email === 'fathan.alkhatiri@gmail.com') {
+  if (!user || isDemoStudentRecord(user)) {
     safeRemoveItem(KEYS.CURRENT_USER);
   } else {
     // Ensure plaintext password is never stored in current user session
@@ -314,7 +356,7 @@ export function getUsersDb(): UserAccount[] {
 
     // Filter out legacy demo student accounts & sanitize passwords
     return parsed
-      .filter((u) => !u.id.startsWith('std_00') && u.email !== 'fathan.alkhatiri@gmail.com')
+      .filter((u) => !isDemoStudentRecord(u))
       .map(u => {
         const copy = { ...u };
         delete (copy as any).password;
@@ -326,12 +368,14 @@ export function getUsersDb(): UserAccount[] {
 }
 
 export function cacheUsersDbOnly(users: UserAccount[]): void {
-  // Sanitize passwords before saving to local storage
-  const sanitized = users.map(u => {
-    const copy = { ...u };
-    delete (copy as any).password;
-    return copy;
-  });
+  // Filter out demo student accounts & sanitize passwords before saving to local storage
+  const sanitized = users
+    .filter((u) => !isDemoStudentRecord(u))
+    .map(u => {
+      const copy = { ...u };
+      delete (copy as any).password;
+      return copy;
+    });
   safeSetItem(KEYS.USERS_DB, JSON.stringify(sanitized));
 }
 

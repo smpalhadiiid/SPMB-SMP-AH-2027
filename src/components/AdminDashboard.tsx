@@ -33,7 +33,7 @@ import { SupabaseSyncButton } from './SupabaseSyncButton';
 import { SupabaseSyncTab } from './SupabaseSyncTab';
 import { WhatsAppAnnouncementModal } from './WhatsAppAnnouncementModal';
 import { StudentExcelModal } from './StudentExcelModal';
-import { downloadStudentExcelTemplate } from '../utils/studentExcelService';
+import { downloadStudentExcelTemplate, exportStudentAccountsToExcel } from '../utils/studentExcelService';
 import {
   getPrimaryParentContact,
   cleanWhatsAppNumber,
@@ -2022,6 +2022,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>Export Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetList = filteredStudents.length > 0 ? filteredStudents : students;
+                    await exportStudentAccountsToExcel(targetList, schoolInfo, {
+                      filterLabel:
+                        filteredStudents.length !== students.length
+                          ? 'Data Terfilter'
+                          : 'Seluruh Pendaftar',
+                    });
+                  }}
+                  disabled={students.length === 0}
+                  className="px-3 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold shadow-sm transition-all flex items-center gap-1.5 cursor-pointer shrink-0"
+                  title="Download daftar akun calon murid (.xlsx): Nama Calon Murid, Asal Sekolah, Username (No. Registrasi), Password"
+                >
+                  <Key className="w-3.5 h-3.5 text-slate-950" />
+                  <span>Download Akun</span>
                 </button>
 
                 <button
@@ -4970,6 +4989,7 @@ Kunci: B`}
           <UserManagementSection
             currentUser={currentUser}
             students={students}
+            schoolInfo={schoolInfo}
             onUpdateStudents={onUpdateStudents}
             onRefreshAllData={onRefreshAllData}
             onNavigateToDefaultCredentials={() => setActiveTab('default_credentials')}

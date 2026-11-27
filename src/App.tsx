@@ -13,6 +13,7 @@ import {
   getCurrentUser, setCurrentUser,
   loadDataFromSupabase,
   safeGetItem, safeSetItem, safeRemoveItem,
+  isDemoStudentRecord,
   KEYS
 } from './utils/storage';
 import { supabase, signOutWithSupabase, getAuthUserProfile, syncCostBreakdownToSupabase, fetchWebsiteConfigFromSupabase } from './utils/supabaseClient';
@@ -105,9 +106,7 @@ export default function App() {
   // Student CRUD operations strictly routed through StudentRepository per record
   const handleUpdateStudents = async (updatedList: StudentData[]) => {
     // Filter out any tombstoned / legacy demo records
-    const validList = updatedList.filter(
-      item => item && !item.id?.startsWith('std_00') && item.userEmail !== 'fathan.alkhatiri@gmail.com'
-    );
+    const validList = updatedList.filter(item => item && !isDemoStudentRecord(item));
 
     // 1. Detect and execute deletions
     const deleted = students.filter(s => !validList.some(u => u.id === s.id));
@@ -141,7 +140,7 @@ export default function App() {
 
   const handleUpdateStudentSingle = async (updated: StudentData) => {
     // If attempting to update a legacy demo or permanently deleted student
-    if (!updated || updated.id?.startsWith('std_00') || updated.userEmail === 'fathan.alkhatiri@gmail.com') {
+    if (!updated || isDemoStudentRecord(updated)) {
       console.warn(`[App] Pembaruan untuk ID [${updated?.id}] dibatalkan karena record telah dihapus secara permanen.`);
       return updated;
     }

@@ -168,26 +168,39 @@ export function resolveStudentCredentials(student: {
   userEmail?: string;
   phone?: string;
   fullName?: string;
+  username?: string;
+  password?: string;
+  examUsername?: string;
+  examPassword?: string;
+  testAnswers?: any;
 }): { username: string; password: string } {
   const creds =
     getStudentCredentials(student.id) ||
     getStudentCredentials(student.registrationNumber) ||
     getStudentCredentials(student.userEmail);
 
-  if (creds?.username && creds?.password) {
-    return {
-      username: creds.username,
-      password: creds.password,
-    };
-  }
+  const embeddedCred =
+    student.testAnswers && typeof student.testAnswers === 'object'
+      ? student.testAnswers._accountCredentials || student.testAnswers._credentials
+      : undefined;
 
-  // Fallback defaults
-  const username =
+  const resolvedUsername = (
     creds?.username ||
+    embeddedCred?.username ||
+    student.username ||
+    student.examUsername ||
     student.registrationNumber ||
     student.userEmail ||
-    (student.id ? `siswa_${student.id.slice(-4)}` : 'siswa');
-  const password = creds?.password || 'siswa123';
+    (student.id ? `siswa_${student.id.slice(-4)}` : 'siswa')
+  ).trim();
 
-  return { username, password };
+  const resolvedPassword = (
+    creds?.password ||
+    embeddedCred?.password ||
+    student.password ||
+    student.examPassword ||
+    'siswa123'
+  ).trim();
+
+  return { username: resolvedUsername, password: resolvedPassword };
 }

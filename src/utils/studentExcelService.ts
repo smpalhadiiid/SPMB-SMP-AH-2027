@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import { StudentData, SchoolInfo } from '../types';
+import { fetchStudentCredentialsFromSupabase, resolveStudentCredentials } from './studentCredentials';
+import { isDemoStudentRecord } from './storage';
 
 export interface ParsedStudentRow {
   rowNumber: number;
@@ -569,3 +571,78 @@ export function exportStudentsToExcel(
   const filename = options?.customFilename || defaultFilename;
   XLSX.writeFile(workbook, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
+
+/**
+ * 4. EXPORT AKUN LOGIN CALON MURID KE EXCEL (.XLSX)
+ * Kolom: No, Nama Calon Murid, Asal Sekolah, Username (Nomor Urut Registrasi), Password
+ */
+export async function exportStudentAccountsToExcel(
+  students: StudentData[],
+  schoolInfo: SchoolInfo,
+  options?: {
+    customFilename?: string;
+    filterLabel?: string;
+  }
+): Promise<number> {
+  // Pastikan cache kredensial terbaru dari Supabase dimuat sebelum ekspor
+  try {
+    await fetchStudentCredentialsFromSupabase();
+  } catch {}
+
+  const cleanStudents = (students || []).filter((s) => s && !isDemoStudentRecord(s));
+  const academicYear = schoolInfo?.academicYear || '2027/2028';
+  const printDate = new Date().toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+  const printTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+  const headerRows: any[][] = [
+    ['DAFTAR AKUN LOGIN CALON MURID SPMB ONLINE'],
+    ['SMP AL-HADIID CILEUNGSI'],
+    [`Tahun Pelajaran: ${academicYear}`],
+    [`Tanggal Unduh: ${printDate} pukul ${printTime} WIB`],
+    ['Keterangan: Username menggunakan Nomor Registrasi masing-masing calon murid.'],
+  ];
+
+  if (options?.filterLabel) {
+    headerRows.push([`Kategori Data: ${options.filterLabel}`]);
+  }
+  headerRows.push([`Total Akun: ${cleanStudents.length} Calon Murid`]);
+  headerRows.push([]);
+
+  const accountRows = cleanStudents.map((s, idx) => {
+    const creds = resolveStudentCredentials(s);
+    const usernameByReg = (s.registrationNumber || '').trim() || creds.username;
+
+    return {
+      No: idx + 1,
+      Nama_Calon_Murid: s.fullName || '-',
+      Asal_Sekolah: s.previousSchoolName || s.previousSchool || '-',
+      Username: usernameByReg,
+      Password: creds.password || 'siswa123',
+    };
+  });
+
+  const worksheet = XLSX.utils.aoa_to_sheet(headerRows);
+  XLSX.utils.sheet_add_json(worksheet, accountRows, { origin: -1 });
+
+  worksheet['!cols'] = [
+    { wch: 8 },  // No
+    { wch: 32 }, // Nama_Calon_Murid
+    { wch: 30 }, // Asal_Sekolah
+    { wch: 22 }, // Username (Nomor Registrasi)
+    { wch: 20 }, // Password
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Akun_Calon_Murid');
+
+  const defaultFilename = `Akun_Calon_Murid_SPMB_${academicYear.replace('/', '_')}.xlsx`;
+  const filename = options?.customFilename || defaultFilename;
+  XLSX.writeFile(workbook, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
+
+  return cleanStudents.length;
+}
+

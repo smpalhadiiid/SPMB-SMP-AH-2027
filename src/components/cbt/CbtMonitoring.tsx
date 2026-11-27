@@ -230,40 +230,55 @@ export const CbtMonitoring: React.FC<CbtMonitoringProps> = ({ students }) => {
   const handleTestSimulation = async () => {
     setIsSimulatingTest(true);
     try {
-      const demoId = 'std_demo_athifah_live';
-      const activeUjianTarget = currentUjian?.id || '7c690ee0-7321-4604-a05d-ea664019bcfc';
-      
-      await sendCbtHeartbeatSupabase({
-        exam_id: activeUjianTarget,
-        participant_id: demoId,
-        user_id: 'Athifah Syauqiyah (Simulasi Live)',
-        last_seen_at: new Date().toISOString(),
-        current_question: 9,
-        answered_count: 8,
-        total_questions: 20,
-        progress_percentage: 40,
-        remaining_seconds: 4500,
-        session_id: `ses_${activeUjianTarget}_${demoId}`,
-        connection_status: 'online',
-        server_start_time: new Date().toISOString(),
-        server_end_time: new Date(Date.now() + 4500 * 1000).toISOString(),
+      const nowIso = new Date().toISOString();
+      const previewParticipant = {
+        participantId: 'preview_uji_sambungan',
+        registrationNumber: 'UJI-LIVE',
+        fullName: 'Uji Sambungan Perangkat (Preview Lokal)',
+        gender: 'Laki-laki' as const,
+        examId: currentUjian?.id || selectedUjianId,
+        status: 'AKTIF' as const,
+        progressPercentage: 40,
+        answeredCount: 8,
+        totalQuestions: 20,
+        currentQuestionNumber: 9,
+        remainingSeconds: 4500,
+        lastSeenAt: nowIso,
+        serverStartTime: nowIso,
+        serverEndTime: new Date(Date.now() + 4500 * 1000).toISOString(),
+        isSubmitted: false,
+        needsAttention: false,
+        attentionReasons: [],
+        recentActivities: [
+          {
+            id: `act_preview_${Date.now()}`,
+            examId: currentUjian?.id || selectedUjianId,
+            participantId: 'preview_uji_sambungan',
+            participantName: 'Uji Sambungan Perangkat',
+            eventType: 'save_answer' as const,
+            title: 'Simulasi Sambungan Realtime Berhasil',
+            description: 'Tampilan live monitoring terverifikasi aktif tanpa menambahkan data demo ke database.',
+            questionNumber: 9,
+            timestamp: nowIso,
+            isSuspicious: false,
+          },
+        ],
+        connectionStatus: 'online' as const,
+        doubtfulCount: 0,
+      };
+      setParticipants((prev) => [
+        previewParticipant,
+        ...prev.filter((p) => p.participantId !== 'preview_uji_sambungan'),
+      ]);
+      setActionFeedback({
+        type: 'success',
+        message: 'Uji sambungan live berhasil ditampilkan secara lokal (database tetap bersih tanpa data demo).',
       });
-
-      await recordCbtActivityLogSupabase({
-        examId: activeUjianTarget,
-        participantId: demoId,
-        participantName: 'Athifah Syauqiyah (Simulasi Live)',
-        eventType: 'save_answer',
-        title: 'Menyimpan Jawaban Soal #9',
-        description: 'Peserta aktif menjawab pilihan B pada soal nomor 9.',
-        questionNumber: 9,
-      });
-
-      await refreshMonitoringData(true);
     } catch (err) {
       console.warn('Simulation error:', err);
     } finally {
-      setTimeout(() => setIsSimulatingTest(false), 800);
+      setTimeout(() => setIsSimulatingTest(false), 600);
+      setTimeout(() => setActionFeedback(null), 4000);
     }
   };
 
