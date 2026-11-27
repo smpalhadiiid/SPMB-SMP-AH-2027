@@ -555,7 +555,7 @@ _Simpan kredensial ini baik-baik untuk login pengisian formulir dan Ujian CBT On
                             type="button"
                             onClick={() => onDownloadExamCard(s)}
                             className="p-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition-colors cursor-pointer"
-                            title="Unduh Kartu Ujian Murid"
+                            title="Unduh ID Card Peserta Murid"
                           >
                             <Award className="w-3.5 h-3.5" />
                           </button>

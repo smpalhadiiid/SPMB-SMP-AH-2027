@@ -12,6 +12,7 @@ import { formatTerbilangRupiah, getReceiptVerificationUrl } from './receiptNumbe
 import {
   PDF_THEME,
   drawOfficialHeader,
+  drawSchoolLogo,
   applyOfficialFooters,
   formatDateIndonesian,
   formatRupiah,
@@ -635,7 +636,7 @@ export function generateReportPDF(
 }
 
 // =====================================================================
-// 3. DOKUMEN: KARTU PESERTA UJIAN & KREDENSIAL CBT
+// 3. DOKUMEN: ID CARD PESERTA UJIAN & KREDENSIAL CBT (FORMAT ID CARD)
 // =====================================================================
 export function generateExamCardPDF(
   student: StudentData,
@@ -643,14 +644,19 @@ export function generateExamCardPDF(
   schedule?: TestSchedule,
   authCredentials?: { username?: string; password?: string }
 ) {
+  const effectiveSchoolInfo = schoolInfo || getStoredSchoolInfo();
+  const cardW = 95;
+  const cardH = 145;
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: 'a4',
+    format: [cardW, cardH],
   });
 
   const todayStr = formatDateIndonesian(new Date().toISOString());
-  const academicYear = schoolInfo?.academicYear || '2027/2028';
+  const academicYear = effectiveSchoolInfo?.academicYear || '2027/2028';
+  const schoolName = (effectiveSchoolInfo?.name || 'SMPS AL-HADIID CILEUNGSI').toUpperCase();
 
   let storedPass = '';
   let storedUser = '';
@@ -661,23 +667,25 @@ export function generateExamCardPDF(
     }
   } catch {}
 
-  const storedCred = getStudentCredentials(student.id) || getStudentCredentials(student.registrationNumber) || getStudentCredentials(student.userEmail);
+  const storedCred =
+    getStudentCredentials(student.id) ||
+    getStudentCredentials(student.registrationNumber) ||
+    getStudentCredentials(student.userEmail);
   const embeddedCred = (student.testAnswers as any)?._accountCredentials || (student.testAnswers as any)?._credentials;
 
   // Resolusi Username Calon Murid:
-  // Mengutamakan kredensial asli saat calon murid mendaftar akun pertama kali
   const loginUsername = (
     authCredentials?.username ||
     student.username ||
     student.examUsername ||
     embeddedCred?.username ||
     storedCred?.username ||
-    (typeof window !== 'undefined' ? (
-      localStorage.getItem(`spmb_user_${student.id}`) ||
-      localStorage.getItem(`spmb_user_${student.registrationNumber}`) ||
-      localStorage.getItem(`spmb_user_${student.userEmail?.toLowerCase()}`) ||
-      ''
-    ) : '') ||
+    (typeof window !== 'undefined'
+      ? localStorage.getItem(`spmb_user_${student.id}`) ||
+        localStorage.getItem(`spmb_user_${student.registrationNumber}`) ||
+        localStorage.getItem(`spmb_user_${student.userEmail?.toLowerCase()}`) ||
+        ''
+      : '') ||
     storedUser ||
     (student.userEmail ? student.userEmail.split('@')[0] : '') ||
     student.registrationNumber ||
@@ -685,221 +693,265 @@ export function generateExamCardPDF(
   ).trim();
 
   // Resolusi Password Calon Murid:
-  // Mengutamakan password asli saat calon murid mendaftar akun pertama kali
   const loginPassword = (
     authCredentials?.password ||
     student.password ||
     student.examPassword ||
     embeddedCred?.password ||
     storedCred?.password ||
-    (typeof window !== 'undefined' ? (
-      localStorage.getItem(`spmb_cred_${student.id}`) ||
-      localStorage.getItem(`spmb_cred_${student.registrationNumber}`) ||
-      localStorage.getItem(`spmb_cred_${student.userEmail?.toLowerCase()}`) ||
-      localStorage.getItem(`spmb_cred_${loginUsername.toLowerCase()}`) ||
-      ''
-    ) : '') ||
+    (typeof window !== 'undefined'
+      ? localStorage.getItem(`spmb_cred_${student.id}`) ||
+        localStorage.getItem(`spmb_cred_${student.registrationNumber}`) ||
+        localStorage.getItem(`spmb_cred_${student.userEmail?.toLowerCase()}`) ||
+        localStorage.getItem(`spmb_cred_${loginUsername.toLowerCase()}`) ||
+        ''
+      : '') ||
     storedPass ||
     'siswa123'
   ).trim();
 
-  // 1. Kop Surat Resmi
-  let curY = drawOfficialHeader(doc, {
-    schoolInfo,
-    documentTitle: 'KARTU TANDA PESERTA UJIAN & DIAGNOSTIK SPMB',
-    documentSubtitle: `TAHUN PELAJARAN ${academicYear}`,
-    documentNumber: `No. Registrasi: ${student.registrationNumber || '-'}`,
-    orientation: 'portrait',
-  });
+  const regNo = student.registrationNumber || 'SPMB-20270001';
+  const waveName = schedule?.waveName || 'Gelombang 1 - Reguler';
+  const testDate = schedule?.testDate || student.testScheduleDate || 'Sesuai Jadwal Gelombang';
+  const testTime = schedule?.testTime || '08.00 - 11.30 WIB';
+  const testLocation = schedule?.location || student.testLocation || 'CBT Online / Lab SMPS Al-Hadiid';
 
-  // Border Bingkai Formal Kartu Peserta
+  // 1. Latar Belakang Kartu & Bingkai Luar ID Card
   doc.saveGraphicsState();
-  doc.setDrawColor(PDF_THEME.colors.primaryDark[0], PDF_THEME.colors.primaryDark[1], PDF_THEME.colors.primaryDark[2]);
-  doc.setLineWidth(0.6);
-  doc.roundedRect(15, curY - 2, 180, 228, 2, 2, 'D');
+  doc.setFillColor(255, 255, 255);
+  doc.rect(0, 0, cardW, cardH, 'F');
 
-  // Badge Jalur & No Registrasi
-  doc.setFillColor(PDF_THEME.colors.bgLight[0], PDF_THEME.colors.bgLight[1], PDF_THEME.colors.bgLight[2]);
-  doc.rect(16, curY - 1, 178, 9, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
-  doc.text('NOMOR PESERTA / REGISTRASI :', 20, curY + 5);
+  // Subtle decorative background pattern di area tengah kartu
+  doc.setFillColor(246, 252, 249);
+  doc.roundedRect(2.5, 2.5, cardW - 5, cardH - 5, 3.5, 3.5, 'F');
 
-  doc.setFontSize(10.5);
-  doc.setTextColor(PDF_THEME.colors.primary[0], PDF_THEME.colors.primary[1], PDF_THEME.colors.primary[2]);
-  doc.text(student.registrationNumber || 'SPMB-20270001', 75, curY + 5.2);
+  // Header Band Deep Emerald
+  doc.setFillColor(PDF_THEME.colors.primaryDark[0], PDF_THEME.colors.primaryDark[1], PDF_THEME.colors.primaryDark[2]);
+  doc.roundedRect(2.5, 2.5, cardW - 5, 31, 3.5, 3.5, 'F');
+  doc.rect(2.5, 24, cardW - 5, 9.5, 'F');
 
-  doc.setFontSize(8);
-  doc.setTextColor(PDF_THEME.colors.accent[0], PDF_THEME.colors.accent[1], PDF_THEME.colors.accent[2]);
-  doc.text(`JALUR : ${schedule?.waveName || 'Gelombang 1 - Reguler'}`, 140, curY + 5);
+  // Strip Aksen Gold / Amber di bawah Header
+  doc.setFillColor(PDF_THEME.colors.accent[0], PDF_THEME.colors.accent[1], PDF_THEME.colors.accent[2]);
+  doc.rect(2.5, 33.5, cardW - 5, 1.8, 'F');
+
+  // Lubang Lanyard / Tali ID Card di bagian paling atas tengah
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(167, 243, 208);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(cardW / 2 - 7, 4.8, 14, 2.6, 1.3, 1.3, 'FD');
+
+  // Frame Putih Logo Sekolah di Kiri Header
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(6, 10.5, 16, 18.5, 2, 2, 'F');
   doc.restoreGraphicsState();
 
-  curY += 12;
+  drawSchoolLogo(doc, 7, 11.5, 14, 16.5, effectiveSchoolInfo);
 
-  // A. IDENTITAS PESERTA
-  curY = drawSectionTitle(doc, 'A. IDENTITAS PESERTA UJIAN', curY, 20, 170);
-
-  const photoW = 34;
-  const photoH = 42;
-  const photoX = 152;
-  const photoY = curY;
-
-  // Box Pas Foto
+  // Teks Header ID Card di Kanan Logo
   doc.saveGraphicsState();
-  doc.setDrawColor(PDF_THEME.colors.borderLight[0], PDF_THEME.colors.borderLight[1], PDF_THEME.colors.borderLight[2]);
-  doc.setFillColor(250, 250, 252);
-  doc.roundedRect(photoX, photoY, photoW, photoH, 1, 1, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.4);
+  doc.setTextColor(255, 255, 255);
+  const schoolLines = doc.splitTextToSize(schoolName, 64);
+  doc.text(schoolLines[0] || schoolName, 24.5, 14.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.2);
+  doc.setTextColor(167, 243, 208);
+  doc.text(`PANITIA SPMB • TAHUN PELAJARAN ${academicYear}`, 24.5, 19);
+
+  // Pill Tag: ID CARD PESERTA UJIAN
+  doc.setFillColor(245, 158, 11);
+  doc.roundedRect(24.5, 21.8, 49, 6.2, 1.5, 1.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text('ID CARD PESERTA UJIAN', 49, 26, { align: 'center' });
+  doc.restoreGraphicsState();
+
+  // 2. Pas Foto Peserta (Tengah)
+  const photoW = 24;
+  const photoH = 30;
+  const photoX = (cardW - photoW) / 2;
+  const photoY = 38;
+
+  doc.saveGraphicsState();
+  doc.setDrawColor(PDF_THEME.colors.primary[0], PDF_THEME.colors.primary[1], PDF_THEME.colors.primary[2]);
+  doc.setLineWidth(0.6);
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(photoX - 0.8, photoY - 0.8, photoW + 1.6, photoH + 1.6, 2.2, 2.2, 'FD');
 
   let photoDone = false;
   if (student.photoUrl && (student.photoUrl.startsWith('data:image') || student.photoUrl.startsWith('http'))) {
     try {
       const isJpeg = student.photoUrl.includes('image/jpeg') || student.photoUrl.includes('image/jpg');
-      doc.addImage(student.photoUrl, isJpeg ? 'JPEG' : 'PNG', photoX + 1, photoY + 1, photoW - 2, photoH - 2);
+      doc.addImage(student.photoUrl, isJpeg ? 'JPEG' : 'PNG', photoX, photoY, photoW, photoH);
       photoDone = true;
     } catch {}
   }
   if (!photoDone) {
+    doc.setFillColor(241, 245, 249);
+    doc.roundedRect(photoX, photoY, photoW, photoH, 1.5, 1.5, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(PDF_THEME.colors.textLight[0], PDF_THEME.colors.textLight[1], PDF_THEME.colors.textLight[2]);
-    doc.text('PAS FOTO', photoX + photoW / 2, photoY + photoH / 2 - 1, { align: 'center' });
-    doc.setFontSize(7);
-    doc.text('3 x 4 cm', photoX + photoW / 2, photoY + photoH / 2 + 3.5, { align: 'center' });
+    doc.setFontSize(7.5);
+    doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
+    doc.text('PAS FOTO', cardW / 2, photoY + photoH / 2 - 1, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.text('3 x 4 cm', cardW / 2, photoY + photoH / 2 + 3.2, { align: 'center' });
   }
   doc.restoreGraphicsState();
 
-  const idRows: [string, string][] = [
-    ['Nama Lengkap', (student.fullName || '-').toUpperCase()],
-    ['NISN / NIK', `${student.nisn || '-'} / ${student.nik || '-'}`],
-    ['Tempat, Tanggal Lahir', `${(student.birthPlace || '-').toUpperCase()}, ${formatDateIndonesian(student.birthDate)}`],
-    ['Jenis Kelamin', (student.gender || 'LAKI-LAKI').toUpperCase()],
-    ['Sekolah Asal', (student.previousSchoolName || '-').toUpperCase()],
-    ['No. HP / WhatsApp', student.phone || '-'],
-    ['Nama Orang Tua / Wali', (student.fatherName || student.motherName || '-').toUpperCase()],
-  ];
-
-  idRows.forEach(([lbl, val]) => {
-    curY = drawKeyValueRow(doc, lbl, val, 20, curY, 40, 88, 5.8);
-  });
-
-  curY += 4;
-
-  // B. KREDENSIAL AKUN CBT
-  curY = drawSectionTitle(doc, 'B. KREDENSIAL AKUN TES CBT ONLINE (HP / LAPTOP)', curY, 20, 170);
-
+  // 3. Nama Lengkap & Nomor Registrasi
   doc.saveGraphicsState();
+  const fullName = (student.fullName || 'CALON MURID BARU').toUpperCase();
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(PDF_THEME.colors.textDark[0], PDF_THEME.colors.textDark[1], PDF_THEME.colors.textDark[2]);
+  const nameLines = doc.splitTextToSize(fullName, 84);
+  doc.text(nameLines[0] || fullName, cardW / 2, 73.2, { align: 'center' });
+  if (nameLines[1]) {
+    doc.setFontSize(9);
+    doc.text(nameLines[1], cardW / 2, 77.2, { align: 'center' });
+  }
+
+  const badgeY = nameLines[1] ? 79.5 : 76.2;
   doc.setFillColor(PDF_THEME.colors.primaryLight[0], PDF_THEME.colors.primaryLight[1], PDF_THEME.colors.primaryLight[2]);
   doc.setDrawColor(PDF_THEME.colors.primary[0], PDF_THEME.colors.primary[1], PDF_THEME.colors.primary[2]);
-  doc.roundedRect(20, curY, 170, 16, 1.5, 1.5, 'FD');
+  doc.setLineWidth(0.35);
+  doc.roundedRect(cardW / 2 - 29, badgeY, 58, 6.2, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(PDF_THEME.colors.primaryDark[0], PDF_THEME.colors.primaryDark[1], PDF_THEME.colors.primaryDark[2]);
+  doc.text(`NO. REG: ${regNo}`, cardW / 2, badgeY + 4.2, { align: 'center' });
+  doc.restoreGraphicsState();
+
+  // 4. Ringkasan Identitas & Jadwal Tes
+  let curY = badgeY + 8.5;
+  const infoBoxX = 6;
+  const infoBoxW = cardW - 12;
+
+  doc.saveGraphicsState();
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(PDF_THEME.colors.borderLight[0], PDF_THEME.colors.borderLight[1], PDF_THEME.colors.borderLight[2]);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(infoBoxX, curY, infoBoxW, 19.5, 1.8, 1.8, 'FD');
+
+  const drawIdField = (label: string, val: string, yPos: number) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.3);
+    doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
+    doc.text(label, infoBoxX + 2.5, yPos);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.7);
+    doc.setTextColor(PDF_THEME.colors.textDark[0], PDF_THEME.colors.textDark[1], PDF_THEME.colors.textDark[2]);
+    const truncated = doc.splitTextToSize(val || '-', infoBoxW - 26)[0] || '-';
+    doc.text(truncated, infoBoxX + 23.5, yPos);
+  };
+
+  drawIdField('Asal Sekolah', (student.previousSchoolName || '-').toUpperCase(), curY + 4.3);
+  drawIdField('Jalur / Gel.', waveName, curY + 8.8);
+  drawIdField('Jadwal Tes', `${testDate} • ${testTime}`, curY + 13.3);
+  drawIdField('Lokasi / Ruang', testLocation, curY + 17.8);
+  doc.restoreGraphicsState();
+
+  curY += 21.5;
+
+  // 5. Kartu Akses Login CBT Online (Username & Password)
+  doc.saveGraphicsState();
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(PDF_THEME.colors.primary[0], PDF_THEME.colors.primary[1], PDF_THEME.colors.primary[2]);
+  doc.setLineWidth(0.4);
+  doc.roundedRect(infoBoxX, curY, infoBoxW, 14.2, 1.8, 1.8, 'FD');
+
+  doc.setFillColor(PDF_THEME.colors.primary[0], PDF_THEME.colors.primary[1], PDF_THEME.colors.primary[2]);
+  doc.roundedRect(infoBoxX, curY, infoBoxW, 4.2, 1.2, 1.2, 'F');
+  doc.rect(infoBoxX, curY + 2.5, infoBoxW, 1.7, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.2);
+  doc.setTextColor(255, 255, 255);
+  doc.text('AKUN LOGIN UJIAN CBT ONLINE', cardW / 2, curY + 2.9, { align: 'center' });
 
   // Username
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  doc.setFontSize(5.8);
   doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
-  doc.text('USERNAME LOGIN:', 25, curY + 5.5);
+  doc.text('USERNAME', infoBoxX + 3, curY + 7.8);
   doc.setFont('courier', 'bold');
-  doc.setFontSize(10);
+  doc.setFontSize(8.5);
   doc.setTextColor(PDF_THEME.colors.textDark[0], PDF_THEME.colors.textDark[1], PDF_THEME.colors.textDark[2]);
-  doc.text(loginUsername, 25, curY + 11.5);
+  const safeUsernameText = doc.splitTextToSize(loginUsername, 38)[0] || loginUsername;
+  doc.text(safeUsernameText, infoBoxX + 3, curY + 12);
+
+  // Divider vertikal
+  doc.setDrawColor(167, 243, 208);
+  doc.setLineWidth(0.3);
+  doc.line(cardW / 2 + 1, curY + 5.2, cardW / 2 + 1, curY + 13);
 
   // Password
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  doc.setFontSize(5.8);
   doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
-  doc.text('PASSWORD LOGIN:', 85, curY + 5.5);
+  doc.text('PASSWORD', cardW / 2 + 4, curY + 7.8);
   doc.setFont('courier', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(PDF_THEME.colors.accent[0], PDF_THEME.colors.accent[1], PDF_THEME.colors.accent[2]);
-  doc.text(loginPassword, 85, curY + 11.5);
-
-  // Portal URL
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
-  doc.text('PORTAL TES CBT:', 140, curY + 5.5);
-  doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.setTextColor(PDF_THEME.colors.primaryDark[0], PDF_THEME.colors.primaryDark[1], PDF_THEME.colors.primaryDark[2]);
-  doc.text('spmb.smpalhadiid.sch.id', 140, curY + 11.5);
+  doc.setTextColor(PDF_THEME.colors.accent[0], PDF_THEME.colors.accent[1], PDF_THEME.colors.accent[2]);
+  const safePasswordText = doc.splitTextToSize(loginPassword, 36)[0] || loginPassword;
+  doc.text(safePasswordText, cardW / 2 + 4, curY + 12);
   doc.restoreGraphicsState();
 
-  curY += 20;
+  // 6. Footer ID Card: QR Code Verifikasi & Validasi Panitia
+  const bottomY = 123.5;
+  drawVerificationQr(doc, 6.5, bottomY, 13.5, `${regNo}|${student.fullName || ''}|${academicYear}`);
 
-  // C. JADWAL PELAKSANAAN UJIAN
-  curY = drawSectionTitle(doc, 'C. JADWAL PELAKSANAAN TES DIAGNOSTIK & AKADEMIK', curY, 20, 170);
-
-  const schedRows: [string, string][] = [
-    ['Hari & Tanggal Tes', schedule?.testDate || student.testScheduleDate || 'Sesuai Pengumuman Gelombang'],
-    ['Waktu / Jam Pelaksanaan', schedule?.testTime || '08.00 - 11.30 WIB'],
-    ['Durasi Pengerjaan', `${schedule?.durationMinutes || 90} Menit`],
-    ['Tempat / Sistem', schedule?.location || student.testLocation || 'Portal CBT Online SPMB / Lab Komputer SMPS Al-Hadiid'],
-    ['Materi Uji', '1. Tes Diagnostik Awal (30%) | 2. Pengetahuan Umum (40%) | 3. Diniyyah & Qur\'an (30%)'],
-  ];
-
-  schedRows.forEach(([lbl, val]) => {
-    curY = drawKeyValueRow(doc, lbl, val, 20, curY, 45, 125, 5.2);
-  });
-
-  curY += 3;
-
-  // D. TATA TERTIB PESERTA
-  curY = drawSectionTitle(doc, 'D. TATA TERTIB PESERTA UJIAN', curY, 20, 170);
-
-  const rules = [
-    '1. Peserta wajib membawa atau menunjukkan Kartu Peserta Ujian ini saat pelaksanaan ujian.',
-    '2. Gunakan Username dan Password resmi di atas untuk login ke aplikasi Ujian CBT Online.',
-    '3. Dilarang bekerjasama atau menggunakan alat bantu lain selama pengerjaan tes berlangsung.',
-    '4. Pastikan koneksi internet stabil dan perangkat memiliki daya baterai yang cukup.',
-  ];
+  doc.saveGraphicsState();
+  const isVerifiedCard = Boolean(
+    student.isFormVerified ||
+    student.isFormVerifiedByAdmin ||
+    student.formPaymentStatus === 'verified'
+  );
+  drawStatusBadge(
+    doc,
+    23,
+    bottomY,
+    36,
+    5,
+    isVerifiedCard ? 'verified' : 'pending',
+    isVerifiedCard ? 'TERVERIFIKASI' : 'PESERTA TERDAFTAR'
+  );
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.setTextColor(PDF_THEME.colors.textBody[0], PDF_THEME.colors.textBody[1], PDF_THEME.colors.textBody[2]);
-  rules.forEach(r => {
-    doc.text(r, 22, curY + 3.5);
-    curY += 4.5;
-  });
+  doc.setFontSize(5.6);
+  doc.setTextColor(PDF_THEME.colors.textMuted[0], PDF_THEME.colors.textMuted[1], PDF_THEME.colors.textMuted[2]);
+  doc.text('Tunjukkan ID Card ini saat mengikuti ujian.', 23, bottomY + 8);
+  doc.text(`Cileungsi, ${todayStr}`, 23, bottomY + 11.2);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(PDF_THEME.colors.primaryDark[0], PDF_THEME.colors.primaryDark[1], PDF_THEME.colors.primaryDark[2]);
+  doc.text('Panitia SPMB SMPS Al-Hadiid', 23, bottomY + 14.3);
 
-  // Tanda Tangan Kartu Ujian
-  curY += 6;
-  const kepsekName = getKepalaSekolahName(schoolInfo);
+  // Garis border luar kartu
+  doc.setDrawColor(PDF_THEME.colors.primaryDark[0], PDF_THEME.colors.primaryDark[1], PDF_THEME.colors.primaryDark[2]);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(2.5, 2.5, cardW - 5, cardH - 5, 3.5, 3.5, 'D');
 
-  drawOfficialSignature(doc, {
-    x: 25,
-    y: curY,
-    title: 'Peserta Ujian,',
-    subtitle: 'Calon Murid Baru,',
-    personName: (student.fullName || 'Peserta').toUpperCase(),
-    signatureWidth: 50,
-  });
-
-  drawOfficialSignature(doc, {
-    x: 80,
-    y: curY,
-    title: 'Ketua Panitia SPMB,',
-    subtitle: 'SMPS Al-Hadiid Cileungsi,',
-    personName: 'Panitia SPMB',
-    signatureWidth: 50,
-  });
-
-  drawOfficialSignature(doc, {
-    x: 135,
-    y: curY,
-    title: `Cileungsi, ${todayStr}`,
-    subtitle: 'Kepala SMPS Al-Hadiid,',
-    personName: kepsekName,
-    extraNote: schoolInfo?.headmasterNiy ? `NIY. ${schoolInfo.headmasterNiy}` : 'Kepala Sekolah',
-    signatureWidth: 50,
-  });
-
-  // Footer Resmi
-  applyOfficialFooters(doc, { schoolInfo, orientation: 'portrait' });
+  // Strip footer bawah
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(5.2);
+  doc.setTextColor(PDF_THEME.colors.textLight[0], PDF_THEME.colors.textLight[1], PDF_THEME.colors.textLight[2]);
+  doc.text(
+    `NPSN ${effectiveSchoolInfo?.npsn || '20254651'} • ${effectiveSchoolInfo?.website || 'https://alhadiid.or.id/smp-alhadiid/'}`,
+    cardW / 2,
+    cardH - 3.6,
+    { align: 'center' }
+  );
+  doc.restoreGraphicsState();
 
   // Simpan File
   const safeReg = student.registrationNumber || 'NO-REG';
   const safeName = (student.fullName || 'Calon_Murid').replace(/\s+/g, '_');
-  doc.save(`Kartu_Ujian_SPMB_${safeReg}_${safeName}.pdf`);
+  doc.save(`ID_Card_Peserta_SPMB_${safeReg}_${safeName}.pdf`);
 }
 
 // =====================================================================

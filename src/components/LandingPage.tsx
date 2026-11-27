@@ -191,7 +191,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const faqs = [
     {
       q: 'Bagaimana alur pendaftaran murid baru secara online?',
-      a: 'Alur pendaftaran SPMB terdiri dari 8 tahapan terintegrasi: 1. Calon murid membuat akun sebelum login untuk mendaftar -> 2. Setelah berhasil login selanjutnya upload bukti pembayaran formulir -> 3. Setelah upload bukti pembayaran formulir selanjutnya mengisi data calon murid (sebelum diverifikasi admin, download formulir dan kartu ujian belum aktif) -> 4. Setelah diverifikasi admin panitia untuk bukti transfer dan pengisian data, fitur download formulir dan kartu ujian aktif pada dashboard calon murid dan admin -> 5. Calon murid melakukan ujian sesuai jadwal yang ditentukan dengan menu login ujian menggunakan Nomor Registrasi pada kartu ujian -> 6. Setelah selesai ujian, calon murid menunggu keputusan panitia berdasarkan hasil ujian -> 7. Setelah ada hasil ujian dan dinyatakan lulus, calon murid melakukan pembayaran BAM -> 8. Panitia memverifikasi bukti transfer dan menginput nominal transfer sehingga data pembayaran masuk ke tabel pembayaran.'
+      a: 'Alur pendaftaran SPMB terdiri dari 8 tahapan terintegrasi: 1. Calon murid membuat akun sebelum login untuk mendaftar -> 2. Setelah berhasil login selanjutnya upload bukti pembayaran formulir -> 3. Setelah upload bukti pembayaran formulir selanjutnya mengisi data calon murid (sebelum diverifikasi admin, download formulir dan ID Card belum aktif) -> 4. Setelah diverifikasi admin panitia untuk bukti transfer dan pengisian data, fitur download formulir dan ID Card aktif pada dashboard calon murid dan admin -> 5. Calon murid melakukan ujian sesuai jadwal yang ditentukan dengan menu login ujian menggunakan Nomor Registrasi pada ID Card -> 6. Setelah selesai ujian, calon murid menunggu keputusan panitia berdasarkan hasil ujian -> 7. Setelah ada hasil ujian dan dinyatakan lulus, calon murid melakukan pembayaran BAM -> 8. Panitia memverifikasi bukti transfer dan menginput nominal transfer sehingga data pembayaran masuk ke tabel pembayaran.'
     },
     {
       q: 'Berapa biaya formulir pendaftaran dan ke rekening mana pembayarannya?',
@@ -459,7 +459,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center text-[9px] font-bold shrink-0">4</span>
-                      <span className="text-[11px]">download formulir dan kartu ujian</span>
+                      <span className="text-[11px]">download formulir dan ID Card</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[9px] font-bold shrink-0">5</span>

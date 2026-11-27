@@ -717,7 +717,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const handleDownloadExamCard = () => {
     if (!canDownloadExamCard) {
       alert(
-        '🔒 KARTU PESERTA UJIAN BELUM DAPAT DIUNDUH!\n\nSilakan unggah foto bukti transfer pembayaran formulir terlebih dahulu pada menu "2. Bayar Formulir".\n\nSetelah bukti pembayaran diunggah, fitur Isi Data & Berkas serta Download Kartu Ujian akan langsung AKTIF.'
+        '🔒 ID CARD PESERTA BELUM DAPAT DIUNDUH!\n\nSilakan unggah foto bukti transfer pembayaran formulir terlebih dahulu pada menu "2. Bayar Formulir".\n\nSetelah bukti pembayaran diunggah, fitur Isi Data & Berkas serta Download ID Card akan langsung AKTIF.'
       );
       return;
     }
@@ -767,8 +767,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       };
       generateExamCardPDF(studentData, schoolInfo, activeSched, creds);
     } catch (err: any) {
-      console.error('Gagal mengunduh kartu ujian:', err);
-      alert('Terjadi kendala saat mencetak kartu ujian: ' + (err?.message || 'Pastikan data valid'));
+      console.error('Gagal mengunduh ID Card:', err);
+      alert('Terjadi kendala saat mencetak ID Card: ' + (err?.message || 'Pastikan data valid'));
     }
   };
 
@@ -1656,7 +1656,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       num: 6,
       title: 'Verifikasi Admin & Download Formulir',
       desc: canDownloadPDF
-        ? 'Diverifikasi Admin - Siap Cetak Formulir & Kartu Ujian ✓'
+        ? 'Diverifikasi Admin - Siap Cetak Formulir & ID Card ✓'
         : isFormSubmitted
         ? 'Menunggu Verifikasi Pembayaran & Data oleh Admin ⏳'
         : '🔒 Terkunci (Isi & Kirim Formulir Dahulu)',
@@ -1908,9 +1908,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             )}
           </button>
 
-          {/* Action Buttons: Download Kartu Ujian & Download Formulir */}
+          {/* Action Buttons: Download ID Card & Download Formulir */}
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            {/* Download Kartu Ujian (Aktif setelah upload bukti bayar) */}
+            {/* Download ID Card (Aktif setelah upload bukti bayar) */}
             <button
               onClick={handleDownloadExamCard}
               className={`px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all text-xs font-bold cursor-pointer ${
@@ -1920,8 +1920,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               }`}
               title={
                 canDownloadExamCard
-                  ? 'Download Kartu Tanda Peserta Ujian SPMB (PDF)'
-                  : 'Upload bukti transfer pembayaran formulir terlebih dahulu untuk mengunduh Kartu Ujian'
+                  ? 'Download ID Card Peserta Ujian SPMB (PDF)'
+                  : 'Upload bukti transfer pembayaran formulir terlebih dahulu untuk mengunduh ID Card'
               }
             >
               {canDownloadExamCard ? (
@@ -1931,8 +1931,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               )}
               <span>
                 {canDownloadExamCard
-                  ? 'Download Kartu Ujian (PDF)'
-                  : 'Kartu Ujian (Upload Bukti Bayar)'}
+                  ? 'Download ID Card (PDF)'
+                  : 'ID Card (Upload Bukti Bayar)'}
               </span>
             </button>
 
@@ -2085,7 +2085,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <span>Langkah 4: Formulir Terkirim - Menunggu Verifikasi Admin ⏳</span>
                     </span>
                     <p className="text-[11px] text-amber-800 mt-0.5">
-                      Panitia Admin sedang memverifikasi bukti transfer dan data calon murid Anda. Tombol download formulir & kartu ujian akan otomatis aktif setelah diverifikasi.
+                      Panitia Admin sedang memverifikasi bukti transfer dan data calon murid Anda. Tombol download formulir & ID Card akan otomatis aktif setelah diverifikasi.
                     </p>
                   </div>
                   <div className="px-3 py-1.5 bg-amber-100 border border-amber-300 rounded-lg text-[11px] text-amber-900 font-bold flex items-center gap-1 shrink-0">
@@ -2096,16 +2096,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               )
             )}
 
-            {/* Quick Action: Download Kartu Peserta Ujian */}
+            {/* Quick Action: Download ID Card Peserta Ujian */}
             {canDownloadExamCard && (
               <div className="p-4 bg-indigo-50/80 rounded-xl border border-indigo-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="text-xs text-indigo-950">
                   <span className="font-bold flex items-center gap-1.5 text-indigo-800">
                     <Award className="w-4 h-4 text-indigo-600" />
-                    <span>Kartu Peserta Ujian Seleksi / Tes CBT Siap Dicetak! ✓</span>
+                    <span>ID Card Peserta Ujian / Tes CBT Siap Dicetak! ✓</span>
                   </span>
                   <p className="text-[11px] text-indigo-700 mt-0.5">
-                    Kartu resmi berisi identitas calon murid, nomor peserta, jadwal pelaksanaan ujian, dan tata tertib tes seleksi.
+                    ID Card resmi berisi foto, identitas calon murid, nomor peserta, akun login CBT, dan jadwal pelaksanaan ujian.
                   </p>
                 </div>
                 <button
@@ -2113,7 +2113,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs shrink-0 cursor-pointer flex items-center gap-2 shadow-sm"
                 >
                   <Download className="w-4 h-4 text-amber-300" />
-                  <span>Download Kartu Ujian (PDF)</span>
+                  <span>Download ID Card (PDF)</span>
                 </button>
               </div>
             )}
@@ -2449,7 +2449,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5 text-amber-300" />
-                            <span>Download Kartu Ujian (PDF)</span>
+                            <span>Download ID Card (PDF)</span>
                           </button>
                           <button
                             type="button"
@@ -2612,19 +2612,19 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   </div>
                 )}
 
-                {/* Banner Download Kartu Ujian (Aktif Setelah Upload Bukti Pembayaran) */}
+                {/* Banner Download ID Card (Aktif Setelah Upload Bukti Pembayaran) */}
                 {canDownloadExamCard && (
                   <div className="p-4 bg-gradient-to-r from-indigo-900 via-indigo-800 to-slate-900 rounded-2xl border border-indigo-700/60 text-white flex flex-col sm:flex-row items-center justify-between gap-4 shadow-md">
                     <div className="space-y-1 text-left">
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
                         <Award className="w-3.5 h-3.5" />
-                        <span>KARTU PESERTA UJIAN AKTIF ✓</span>
+                        <span>ID CARD PESERTA AKTIF ✓</span>
                       </div>
                       <h4 className="text-sm font-bold text-white">
-                        Kartu Peserta Ujian / Tes Seleksi CBT Siap Diunduh
+                        ID Card Peserta Ujian / Tes Seleksi CBT Siap Diunduh
                       </h4>
                       <p className="text-[11px] text-indigo-200">
-                        Bukti pembayaran Anda telah terunggah. Username & Password akun login ujian online telah tercantum dalam kartu ujian resmi.
+                        Bukti pembayaran Anda telah terunggah. Username & Password akun login ujian online telah tercantum dalam ID Card resmi.
                       </p>
                     </div>
                     <button
@@ -2633,7 +2633,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Download className="w-4 h-4" />
-                      <span>Download Kartu Ujian (PDF)</span>
+                      <span>Download ID Card (PDF)</span>
                     </button>
                   </div>
                 )}
@@ -3404,7 +3404,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                {/* Download Kartu Ujian Button */}
+                {/* Download ID Card Button */}
                 <button
                   onClick={handleDownloadExamCard}
                   className={`px-4 py-2.5 rounded-xl font-bold text-xs shadow-sm flex items-center gap-2 transition-all cursor-pointer ${
@@ -3414,7 +3414,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   }`}
                   title={
                     canDownloadExamCard
-                      ? "Download Kartu Peserta Ujian SPMB (PDF)"
+                      ? "Download ID Card Peserta Ujian SPMB (PDF)"
                       : "Menunggu verifikasi pembayaran & data oleh Panitia Admin"
                   }
                 >
@@ -3423,7 +3423,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   ) : (
                     <Lock className="w-4 h-4 text-amber-600" />
                   )}
-                  <span>{canDownloadExamCard ? 'Download Kartu Ujian (PDF)' : 'Kartu Ujian (Menunggu Verifikasi)'}</span>
+                  <span>{canDownloadExamCard ? 'Download ID Card (PDF)' : 'ID Card (Menunggu Verifikasi)'}</span>
                 </button>
 
                 {/* Status Akses CBT: Sesuai Revisi Calon Murid Hanya Bisa Login 1 Kali */}
@@ -3659,14 +3659,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   </button>
                 )}
 
-                {/* Download Kartu Ujian Button */}
+                {/* Download ID Card Button */}
                 <button
                   onClick={handleDownloadExamCard}
                   className="px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs rounded-xl shadow-sm flex items-center gap-2 transition-all cursor-pointer"
-                  title="Download Kartu Peserta Ujian SPMB (PDF)"
+                  title="Download ID Card Peserta Ujian SPMB (PDF)"
                 >
                   <Download className="w-4 h-4 text-emerald-600" />
-                  <span>Download Kartu Ujian (PDF)</span>
+                  <span>Download ID Card (PDF)</span>
                 </button>
 
                 {/* Jika status Tidak Lulus, tampilkan tombol Ujian Diulang */}
@@ -3862,7 +3862,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           className="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl shadow-sm inline-flex items-center gap-2 cursor-pointer"
                         >
                           <Download className="w-4 h-4 text-emerald-600" />
-                          <span>Download Kartu Peserta Ujian (PDF)</span>
+                          <span>Download ID Card Peserta (PDF)</span>
                         </button>
                       </div>
                     </div>

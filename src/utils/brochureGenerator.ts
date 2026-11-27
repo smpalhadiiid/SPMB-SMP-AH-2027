@@ -312,7 +312,7 @@ export function generateBrosurSpmbPDF(
     { step: '1', title: 'Pembuatan Akun Mandiri', desc: 'Calon murid mendaftarkan username & password mandiri pada portal resmi SPMB.' },
     { step: '2', title: 'Pembayaran Formulir', desc: 'Melakukan pembayaran formulir Rp200.000 & upload bukti transfer ke portal.' },
     { step: '3', title: 'Pengisian Biodata Lengkap', desc: 'Melengkapi data diri siswa, data orang tua/wali, serta mengunggah berkas KK & Akta.' },
-    { step: '4', title: 'Verifikasi & Cetak Kartu', desc: 'Panitia memverifikasi berkas pembayaran, murid mengunduh Kartu Peserta Ujian.' },
+    { step: '4', title: 'Verifikasi & Cetak ID Card', desc: 'Panitia memverifikasi berkas pembayaran, murid mengunduh ID Card Peserta Ujian.' },
     { step: '5', title: 'Pelaksanaan Ujian CBT', desc: 'Mengikuti tes diagnostik, potensi akademik, membaca Al-Qur\'an & hafalan juz amma.' },
     { step: '6', title: 'Pengumuman Kelulusan', desc: 'Hasil seleksi diumumkan transparan melalui portal SPMB & pesan WhatsApp resmi.' },
     { step: '7', title: 'Daftar Ulang & Biaya BAM', desc: 'Calon murid yang dinyatakan lulus melakukan pembayaran Biaya Awal Masuk (BAM).' },
@@ -825,7 +825,7 @@ function generateFallbackBrosurCanvasBlob(
       ctx.fillText(`2. Pembayaran biaya formulir Rp ${(schoolInfo.formFee || 200000).toLocaleString('id-ID')} ke rekening resmi panitia sekolah:`, 90, secCY + 68);
       ctx.fillText(`   Bank: ${schoolInfo.bankName || 'BSI'} | No. Rekening: ${schoolInfo.bankAccountNumber || '3953157480'} a.n. ${schoolInfo.bankAccountName || 'Al-Hadiid'}`, 90, secCY + 98);
       ctx.fillText('3. Pengisian formulir online lengkap & unggah berkas (Akta Kelahiran, Kartu Keluarga).', 90, secCY + 130);
-      ctx.fillText('4. Verifikasi berkas oleh admin & unduh Kartu Peserta Ujian CBT.', 90, secCY + 162);
+      ctx.fillText('4. Verifikasi berkas oleh admin & unduh ID Card Peserta Ujian CBT.', 90, secCY + 162);
       ctx.fillText('5. Pelaksanaan Ujian CBT: Diagnostik, Potensi Akademik, Membaca Al-Qur\'an & Hafalan Juz Amma.', 90, secCY + 194);
       ctx.fillText('6. Pengumuman Kelulusan resmi via portal & WhatsApp.', 90, secCY + 226);
       ctx.fillText('7. Daftar ulang & Pembayaran Biaya Awal Masuk (BAM) - dapat lunas atau diangsur.', 90, secCY + 258);

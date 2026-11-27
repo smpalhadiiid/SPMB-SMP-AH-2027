@@ -62,8 +62,8 @@ export function hasUploadedPaymentProof(student: StudentData | null | undefined)
 }
 
 /**
- * Memeriksa apakah calon murid sudah berhak mendownload Kartu Ujian.
- * Sesuai revisi: setelah calon murid mengunggah bukti pembayaran, fitur Download Kartu Ujian langsung aktif dan tampil.
+ * Memeriksa apakah calon murid sudah berhak mendownload ID Card Peserta.
+ * Sesuai revisi: setelah calon murid mengunggah bukti pembayaran, fitur Download ID Card langsung aktif dan tampil.
  */
 export function canStudentDownloadExamCard(student: StudentData | null | undefined): boolean {
   if (!student) return false;
@@ -86,7 +86,7 @@ export function isStudentPaymentVerified(student: StudentData | null | undefined
  * Memeriksa apakah data calon murid sudah diverifikasi oleh Panitia Admin.
  * Syarat utama sesuai Alur Pendaftaran Revisi:
  * Setelah admin panitia memverifikasi data pembayaran dan data calon murid,
- * barulah calon murid bisa mendownload formulir dan kartu ujian.
+ * barulah calon murid bisa mendownload formulir dan ID Card peserta.
  */
 export function isStudentDataVerified(student: StudentData | null | undefined): boolean {
   if (!student) return false;
@@ -106,8 +106,8 @@ export function isStudentDataVerified(student: StudentData | null | undefined): 
 }
 
 /**
- * Calon murid bisa download formulir dan kartu ujian SETELAH diverifikasi datanya oleh panitia admin.
- * (Sesuai Butir 5 Alur Pendaftaran: "setelah diverifikasi datanya calon murid juga bisa dowload formulir dan kartu ujian")
+ * Calon murid bisa download formulir dan ID Card SETELAH diverifikasi datanya oleh panitia admin.
+ * (Sesuai Butir 5 Alur Pendaftaran: "setelah diverifikasi datanya calon murid juga bisa dowload formulir dan ID Card")
  */
 export function canStudentDownloadDocuments(student: StudentData | null | undefined): boolean {
   if (!student) return false;
