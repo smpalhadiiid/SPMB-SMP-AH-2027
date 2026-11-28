@@ -12,6 +12,7 @@ import { randomUUID } from 'crypto';
 // KONFIGURASI EXPRESS & PORT
 // =====================================================================
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '10mb' }));
@@ -57,19 +58,34 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 // =====================================================================
-// RATE LIMITER SEDERHANA (IN-MEMORY TOKEN BUCKET PER IP)
+// RATE LIMITER SEDERHANA (IN-MEMORY TOKEN BUCKET PER CLIENT IP)
 // =====================================================================
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 menit
-const MAX_REQUESTS_PER_WINDOW = 120;
+const MAX_REQUESTS_PER_WINDOW = 600;
 
 function rateLimiter(req: Request, res: Response, next: NextFunction) {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  if (req.path === '/health') {
+    return next();
+  }
+
+  const forwarded = req.headers['x-forwarded-for'];
+  const clientIp =
+    (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+    req.ip ||
+    req.socket.remoteAddress ||
+    'unknown';
   const now = Date.now();
 
-  const record = rateLimitMap.get(ip);
+  if (rateLimitMap.size > 5000) {
+    for (const [k, v] of rateLimitMap.entries()) {
+      if (now > v.resetAt) rateLimitMap.delete(k);
+    }
+  }
+
+  const record = rateLimitMap.get(clientIp);
   if (!record || now > record.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    rateLimitMap.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
     return next();
   }
 
@@ -642,6 +658,23 @@ app.post('/api/soal', requireAuth, requireRole('admin', 'super_admin'), async (r
 // API ROUTES: MONITORING LIVE UJIAN / CBT REAL-TIME
 // =====================================================================
 
+// Mutex sederhana per key spmb_app_state agar write dari banyak peserta tidak saling timpa
+const stateWriteLocks = new Map<string, Promise<void>>();
+function withStateWriteLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const previous = stateWriteLocks.get(lockKey) || Promise.resolve();
+  const next = previous.then(fn, fn);
+  const tail = next.then(
+    () => {
+      if (stateWriteLocks.get(lockKey) === tail) stateWriteLocks.delete(lockKey);
+    },
+    () => {
+      if (stateWriteLocks.get(lockKey) === tail) stateWriteLocks.delete(lockKey);
+    }
+  );
+  stateWriteLocks.set(lockKey, tail);
+  return next;
+}
+
 // POST /api/cbt/heartbeat: Menerima heartbeat berkala dari peserta ujian
 app.post('/api/cbt/heartbeat', async (req: Request, res: Response) => {
   const sb = getSupabase();
@@ -654,34 +687,32 @@ app.post('/api/cbt/heartbeat', async (req: Request, res: Response) => {
 
   try {
     const key = `cbt_sessions_${payload.exam_id}`;
-    // Ambil sesi existing untuk ujian ini
-    const { data: existingRow } = await sb.from('spmb_app_state').select('payload').eq('key', key).maybeSingle();
-    const sessions = (existingRow?.payload && typeof existingRow.payload === 'object') ? existingRow.payload : {};
-    sessions[payload.participant_id] = {
-      ...payload,
-      last_seen_at: payload.last_seen_at || new Date().toISOString(),
-    };
-
-    // Ambil sesi global all exams
-    const { data: globalRow } = await sb.from('spmb_app_state').select('payload').eq('key', 'cbt_live_all_sessions').maybeSingle();
-    const globalSessions = (globalRow?.payload && typeof globalRow.payload === 'object') ? globalRow.payload : {};
-    globalSessions[payload.participant_id] = {
+    const stampedPayload = {
       ...payload,
       last_seen_at: payload.last_seen_at || new Date().toISOString(),
     };
 
     await Promise.all([
-      sb.from('spmb_app_state').upsert({
-        key,
-        payload: sessions,
-        updated_at: new Date().toISOString(),
+      withStateWriteLock(key, async () => {
+        const { data: existingRow } = await sb.from('spmb_app_state').select('payload').eq('key', key).maybeSingle();
+        const sessions = (existingRow?.payload && typeof existingRow.payload === 'object') ? existingRow.payload : {};
+        sessions[payload.participant_id] = stampedPayload;
+        await sb.from('spmb_app_state').upsert({
+          key,
+          payload: sessions,
+          updated_at: new Date().toISOString(),
+        });
       }),
-      sb.from('spmb_app_state').upsert({
-        key: 'cbt_live_all_sessions',
-        payload: globalSessions,
-        updated_at: new Date().toISOString(),
+      withStateWriteLock('cbt_live_all_sessions', async () => {
+        const { data: globalRow } = await sb.from('spmb_app_state').select('payload').eq('key', 'cbt_live_all_sessions').maybeSingle();
+        const globalSessions = (globalRow?.payload && typeof globalRow.payload === 'object') ? globalRow.payload : {};
+        globalSessions[payload.participant_id] = stampedPayload;
+        await sb.from('spmb_app_state').upsert({
+          key: 'cbt_live_all_sessions',
+          payload: globalSessions,
+          updated_at: new Date().toISOString(),
+        });
       }),
-      // Sinkronkan status ujian di tabel students
       sb.from('students').update({
         is_test_active: !payload.isSubmitted && payload.remaining_seconds > 0,
         test_submitted: Boolean(payload.isSubmitted),
@@ -707,20 +738,21 @@ app.post('/api/cbt/activity', async (req: Request, res: Response) => {
 
   try {
     const key = `cbt_activities_${activity.examId}`;
-    const { data: existingRow } = await sb.from('spmb_app_state').select('payload').eq('key', key).maybeSingle();
-    const list: any[] = Array.isArray(existingRow?.payload) ? existingRow.payload : [];
-    list.unshift({
+    const stampedActivity = {
       ...activity,
       id: activity.id || `act_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       timestamp: activity.timestamp || new Date().toISOString(),
-    });
+    };
 
-    // Batasi list maksimal 150 log terbaru
-    const capped = list.slice(0, 150);
-    await sb.from('spmb_app_state').upsert({
-      key,
-      payload: capped,
-      updated_at: new Date().toISOString(),
+    await withStateWriteLock(key, async () => {
+      const { data: existingRow } = await sb.from('spmb_app_state').select('payload').eq('key', key).maybeSingle();
+      const list: any[] = Array.isArray(existingRow?.payload) ? existingRow.payload : [];
+      const merged = [stampedActivity, ...list.filter((it: any) => it?.id !== stampedActivity.id)].slice(0, 150);
+      await sb.from('spmb_app_state').upsert({
+        key,
+        payload: merged,
+        updated_at: new Date().toISOString(),
+      });
     });
 
     return res.json({ success: true });

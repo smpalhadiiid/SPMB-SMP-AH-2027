@@ -224,24 +224,32 @@ export const ExamQuestionRepository = {
       return () => {};
     }
 
-    const channel = supabase
-      .channel('realtime_public_soal')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'soal',
-        },
-        async () => {
-          const fresh = await this.list();
-          onUpdate(fresh);
-        }
-      )
-      .subscribe();
+    try {
+      const channelName = `realtime_public_soal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const channel = supabase
+        .channel(channelName)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'soal',
+          },
+          async () => {
+            const fresh = await this.list();
+            onUpdate(fresh);
+          }
+        )
+        .subscribe();
 
-    return () => {
-      supabase.removeChannel(channel);
-    };
+      return () => {
+        try {
+          supabase.removeChannel(channel);
+        } catch {}
+      };
+    } catch (err) {
+      console.warn('ExamQuestionRepository.subscribe fallback:', err);
+      return () => {};
+    }
   },
 };

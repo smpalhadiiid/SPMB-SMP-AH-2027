@@ -562,33 +562,6 @@ export function saveCbtHasilUjian(hasilList: CbtHasilUjian[]): void {
     (h) => !deletedIds.has(h.id) && !deletedIds.has(h.pesertaId)
   );
   safeSetItem(CBT_KEYS.HASIL, JSON.stringify(filtered));
-
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('cbt_hasil_updated'));
-  }
-
-  // Try syncing to Supabase if available with valid column schema
-  try {
-    Promise.resolve(
-      supabase.from('hasil_ujian').upsert(
-        filtered.map((h) => ({
-          ujian_id: h.ujianId,
-          peserta_id: h.pesertaId,
-          nilai_diagnostik: h.nilaiDiagnostik || 0,
-          nilai_tpu: h.nilaiTpu || 0,
-          nilai_diniyyah: h.nilaiDiniyyah || 0,
-          nilai_akhir: h.nilaiTotal || 0,
-          status_kelulusan: h.statusKelulusan || 'LULUS',
-          waktu_selesai: new Date().toISOString(),
-        })),
-        { onConflict: 'ujian_id,peserta_id' }
-      )
-    ).catch((err) => {
-      console.warn('[cbtStorage] async hasil ujian sync warning:', err);
-    });
-  } catch (err: any) {
-    console.warn('[cbtStorage] saveCbtHasilUjian error:', err?.message || err);
-  }
 }
 
 export function deleteCbtHasilUjianLocal(id: string, pesertaId?: string): CbtHasilUjian[] {

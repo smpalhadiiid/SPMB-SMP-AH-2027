@@ -364,6 +364,7 @@ export interface TestSchedule {
   notes: string;
   isOnlineActive?: boolean;
   durationMinutes?: number;
+  passingGrade?: number;
 }
 
 export interface ClassQuota {

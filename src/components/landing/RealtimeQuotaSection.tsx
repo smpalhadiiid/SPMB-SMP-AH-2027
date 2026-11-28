@@ -129,32 +129,39 @@ export const RealtimeQuotaSection: React.FC<RealtimeQuotaSectionProps> = ({
       return;
     }
 
-    // Subscribe ke Supabase Realtime Channels
-    const channel = supabase
-      .channel('realtime_landing_quota_feed')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'students' },
-        () => {
-          fetchLatestRealtimeData();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'class_quotas' },
-        () => {
-          fetchLatestRealtimeData();
-        }
-      )
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          setIsLiveConnected(true);
-          setSyncStatusText('Real-time live aktif');
-        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-          setIsLiveConnected(false);
-          setSyncStatusText('Koneksi cadangan (polling)');
-        }
-      });
+    // Subscribe ke Supabase Realtime Channels (nama unik per mount agar aman saat remount/multi-tab)
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      const channelName = `realtime_landing_quota_feed_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      channel = supabase
+        .channel(channelName)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'students' },
+          () => {
+            fetchLatestRealtimeData();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'class_quotas' },
+          () => {
+            fetchLatestRealtimeData();
+          }
+        )
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            setIsLiveConnected(true);
+            setSyncStatusText('Real-time live aktif');
+          } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+            setIsLiveConnected(false);
+            setSyncStatusText('Koneksi cadangan (polling)');
+          }
+        });
+    } catch (err) {
+      console.warn('RealtimeQuotaSection fallback to polling:', err);
+      setIsLiveConnected(false);
+    }
 
     // Fallback polling setiap 25 detik untuk menjamin data selalu mutakhir
     const pollInterval = setInterval(() => {
@@ -162,7 +169,11 @@ export const RealtimeQuotaSection: React.FC<RealtimeQuotaSectionProps> = ({
     }, 25000);
 
     return () => {
-      supabase.removeChannel(channel);
+      if (channel) {
+        try {
+          supabase.removeChannel(channel);
+        } catch {}
+      }
       clearInterval(pollInterval);
     };
   }, []);

@@ -2,16 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { StudentData, CbtHasilUjian } from '../../types';
 import {
   fetchCbtDashboardStatsSupabase,
+  fetchAllAnswerStatsSupabase,
   deleteHasilUjianSupabase,
   deleteAllHasilUjianSupabase,
   resetUjianPesertaCbtSupabase,
+  CbtAnswerStats,
 } from '../../services/cbtSupabaseService';
+import { CbtAnswerReviewModal } from './CbtAnswerReviewModal';
 import { exportToExcel } from '../../utils/excelExporter';
 import {
   Users, BookOpen, Calendar, Clock, CheckCircle2, Award,
   TrendingUp, BarChart3, PieChart, ShieldCheck, RefreshCw, Trophy,
   ArrowRight, Sparkles, Trash2, AlertTriangle, X, Search, FileSpreadsheet,
-  XCircle, RotateCcw
+  XCircle, RotateCcw, Eye
 } from 'lucide-react';
 
 interface CbtDashboardAdminProps {
@@ -27,12 +30,14 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
     totalSoal: number;
     totalUjian: number;
     sedangUjianCount: number;
+    passingGrade: number;
     hasilList: CbtHasilUjian[];
   }>({
     totalPeserta: students.length > 0 ? students.length : 87,
     totalSoal: 30,
     totalUjian: 3,
     sedangUjianCount: 0,
+    passingGrade: 70,
     hasilList: [],
   });
 
@@ -52,13 +57,21 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
   const [isResetting, setIsResetting] = useState<boolean>(false);
   const [activateImmediatelyOnReset, setActivateImmediatelyOnReset] = useState<boolean>(true);
 
+  // State Statistik & Rincian Jawaban Benar / Salah
+  const [answerStatsMap, setAnswerStatsMap] = useState<Record<string, CbtAnswerStats>>({});
+  const [selectedHasilForReview, setSelectedHasilForReview] = useState<CbtHasilUjian | null>(null);
+
   const studentMap = new Map<string, StudentData>(students.map((s) => [s.id, s]));
 
   const loadDashboardData = async (isManual = false) => {
     if (isManual) setIsLoading(true);
     try {
-      const data = await fetchCbtDashboardStatsSupabase(students);
+      const [data, ansStats] = await Promise.all([
+        fetchCbtDashboardStatsSupabase(students),
+        fetchAllAnswerStatsSupabase(),
+      ]);
       setStats(data);
+      setAnswerStatsMap(ansStats);
       setLastRefreshedAt(new Date());
     } catch (err) {
       console.warn('Failed loading CBT dashboard stats:', err);
@@ -138,15 +151,19 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
   const handleExportExcel = () => {
     const exportData = filteredDashboardHasil.map((h) => {
       const std = studentMap.get(h.pesertaId);
+      const ansStat = answerStatsMap[h.pesertaId];
       return {
         Peringkat: h.ranking || '-',
         No_Pendaftaran: std?.registrationNumber || h.registrationNumber || '-',
         Nama_Peserta: std?.fullName || h.namaPeserta || '-',
         Gelombang: 'Gelombang 1',
+        Jawaban_Benar: ansStat ? ansStat.jumlahBenar : '-',
+        Jawaban_Salah: ansStat ? ansStat.jumlahSalah : '-',
         Nilai_Diagnostik_30: h.nilaiDiagnostik,
         Nilai_TPU_40: h.nilaiTpu,
         Nilai_Diniyyah_30: h.nilaiDiniyyah,
         Nilai_Total_Akhir: h.nilaiTotal,
+        Passing_Grade: stats.passingGrade,
         Status_Kelulusan: h.statusKelulusan,
         Tanggal_Ujian: h.tanggalUjian ? new Date(h.tanggalUjian).toLocaleDateString('id-ID') : '-',
       };
@@ -472,7 +489,13 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
                     Diag {item.nilaiDiagnostik} | TPU {item.nilaiTpu} | Din {item.nilaiDiniyyah}
                   </div>
                   <div className="mt-2">
-                    <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full border border-emerald-300">
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-bold rounded-full border ${
+                        item.statusKelulusan === 'LULUS'
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          : 'bg-rose-100 text-rose-800 border-rose-300'
+                      }`}
+                    >
                       {item.statusKelulusan}
                     </span>
                   </div>
@@ -619,7 +642,7 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
               <span>Rekapitulasi Data Nilai Hasil Ujian &amp; Rangking Peserta</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tabel lengkap hasil ujian CBT calon murid, peringkat ranking, nilai per materi tes, status kelulusan, dan fitur hapus data nilai.
+              Tabel lengkap hasil ujian CBT calon murid, peringkat ranking, nilai per materi tes, status kelulusan (Passing Grade &ge; <strong className="text-slate-700 tabular-nums">{stats.passingGrade}</strong>), dan fitur hapus data nilai.
             </p>
           </div>
 
@@ -684,15 +707,16 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
                 <th className="p-3.5 text-center">Diagnostik (30%)</th>
                 <th className="p-3.5 text-center">TPU (40%)</th>
                 <th className="p-3.5 text-center">Diniyyah (30%)</th>
+                <th className="p-3.5 text-center">Benar / Salah</th>
                 <th className="p-3.5 text-center font-black text-indigo-950">Nilai Akhir Total</th>
                 <th className="p-3.5 text-center">Status Kelulusan</th>
-                <th className="p-3.5 text-center w-24">Aksi</th>
+                <th className="p-3.5 text-center w-36">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {isLoading && hasilList.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-10 text-center text-slate-500">
+                  <td colSpan={10} className="p-10 text-center text-slate-500">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <RefreshCw className="w-6 h-6 animate-spin text-blue-600" />
                       <span className="font-bold text-xs">Memuat data nilai &amp; ranking hasil ujian...</span>
@@ -701,7 +725,7 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
                 </tr>
               ) : filteredDashboardHasil.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-10 text-center text-slate-400 italic">
+                  <td colSpan={10} className="p-10 text-center text-slate-400 italic">
                     Belum ada data nilai hasil ujian yang sesuai dengan filter atau pencarian.
                   </td>
                 </tr>
@@ -749,11 +773,26 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
                           {h.tanggalUjian ? new Date(h.tanggalUjian).toLocaleDateString('id-ID', { dateStyle: 'medium' }) : '-'}
                         </div>
                       </td>
-                      <td className="p-3.5 text-center font-bold text-slate-700">{h.nilaiDiagnostik}</td>
-                      <td className="p-3.5 text-center font-bold text-slate-700">{h.nilaiTpu}</td>
-                      <td className="p-3.5 text-center font-bold text-slate-700">{h.nilaiDiniyyah}</td>
+                      <td className="p-3.5 text-center font-bold text-slate-700 tabular-nums">{h.nilaiDiagnostik}</td>
+                      <td className="p-3.5 text-center font-bold text-slate-700 tabular-nums">{h.nilaiTpu}</td>
+                      <td className="p-3.5 text-center font-bold text-slate-700 tabular-nums">{h.nilaiDiniyyah}</td>
                       <td className="p-3.5 text-center">
-                        <span className="text-base font-black text-indigo-950 bg-indigo-50/80 px-3 py-1 rounded-xl border border-indigo-200/80 shadow-xs">
+                        {(() => {
+                          const ansStat = answerStatsMap[h.pesertaId];
+                          if (!ansStat || ansStat.totalDijawab === 0) {
+                            return <span className="text-[11px] text-slate-400">-</span>;
+                          }
+                          return (
+                            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums whitespace-nowrap">
+                              <span className="text-emerald-700">✓ {ansStat.jumlahBenar} Benar</span>
+                              <span className="text-slate-300">/</span>
+                              <span className="text-rose-700">✕ {ansStat.jumlahSalah} Salah</span>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <span className="text-base font-black text-indigo-950 bg-indigo-50/80 px-3 py-1 rounded-xl border border-indigo-200/80 shadow-xs tabular-nums">
                           {h.nilaiTotal}
                         </span>
                       </td>
@@ -769,7 +808,16 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
                         )}
                       </td>
                       <td className="p-3.5 text-center">
-                        <div className="flex items-center justify-center gap-1.5">
+                        <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedHasilForReview(h)}
+                            title={`Lihat jawaban benar & salah ${std?.fullName || h.namaPeserta}`}
+                            className="px-2.5 py-1.5 text-indigo-700 hover:text-white hover:bg-indigo-600 rounded-lg transition-all border border-indigo-200 hover:border-indigo-600 cursor-pointer inline-flex items-center gap-1 font-bold text-[11px] shadow-2xs"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Detail Jawaban</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setSelectedHasilToReset(h)}
@@ -1052,6 +1100,31 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
           </div>
         </div>
       )}
+
+      {/* MODAL RINCIAN JAWABAN BENAR & SALAH PESERTA */}
+      <CbtAnswerReviewModal
+        isOpen={Boolean(selectedHasilForReview)}
+        onClose={() => setSelectedHasilForReview(null)}
+        pesertaId={selectedHasilForReview?.pesertaId || ''}
+        ujianId={selectedHasilForReview?.ujianId}
+        namaPeserta={
+          (selectedHasilForReview &&
+            (studentMap.get(selectedHasilForReview.pesertaId)?.fullName ||
+              selectedHasilForReview.namaPeserta)) ||
+          'Peserta'
+        }
+        registrationNumber={
+          selectedHasilForReview
+            ? studentMap.get(selectedHasilForReview.pesertaId)?.registrationNumber ||
+              selectedHasilForReview.registrationNumber
+            : ''
+        }
+        nilaiTotal={selectedHasilForReview?.nilaiTotal}
+        nilaiDiagnostik={selectedHasilForReview?.nilaiDiagnostik}
+        nilaiTpu={selectedHasilForReview?.nilaiTpu}
+        nilaiDiniyyah={selectedHasilForReview?.nilaiDiniyyah}
+        statusKelulusan={selectedHasilForReview?.statusKelulusan}
+      />
     </div>
   );
 };

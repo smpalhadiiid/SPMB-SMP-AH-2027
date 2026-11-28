@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { safeConfetti } from '../../utils/confettiHelper';
 import {
   Clock, CheckCircle2, AlertTriangle, ChevronLeft, ChevronRight, HelpCircle,
-  FileCheck2, User, Sparkles, Send, RefreshCw, Award, BookOpen, Layers, Check, Download
+  FileCheck2, User, Sparkles, Send, RefreshCw, Award, BookOpen, Layers, Check, Download, Eye, XCircle
 } from 'lucide-react';
 import { StudentData, CbtSoal, CbtUjian, CbtHasilUjian } from '../../types';
 import {
@@ -16,7 +16,10 @@ import {
   saveHasilUjianSupabase,
   fetchHasilUjianSupabase,
   saveLogUjianSupabase,
+  fetchStudentAnswerReviewSupabase,
+  CbtAnswerStats,
 } from '../../services/cbtSupabaseService';
+import { CbtAnswerReviewModal } from './CbtAnswerReviewModal';
 import { shuffleArray, saveCbtExamSession, getCbtExamSession, clearCbtExamSession } from '../../utils/cbtStorage';
 import { generateExamResultPDF } from '../../utils/pdfGenerator';
 import { getStoredSchoolInfo } from '../../utils/storage';
@@ -73,11 +76,29 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
   const [showFinishedAlert, setShowFinishedAlert] = useState(false);
   const [lastCalculatedHasil, setLastCalculatedHasil] = useState<CbtHasilUjian | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [answerStats, setAnswerStats] = useState<CbtAnswerStats | null>(null);
+  const [showAnswerReviewModal, setShowAnswerReviewModal] = useState(false);
 
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Check if student already completed active exam in Supabase
-  const existingHasil = userHasilList.find((h) => h.ujianId === activeUjian?.id || h.pesertaId === student.id);
+  // Check if student already completed active exam in Supabase (strictly match student.id!)
+  const existingHasil =
+    userHasilList.find((h) => h.pesertaId === student.id && (!activeUjian?.id || h.ujianId === activeUjian.id)) ||
+    userHasilList.find((h) => h.pesertaId === student.id);
+
+  useEffect(() => {
+    const hasilTarget = lastCalculatedHasil || existingHasil;
+    if (!(showFinishedAlert || existingHasil || examSession?.isCompleted) || !student.id) return;
+    let cancelled = false;
+    fetchStudentAnswerReviewSupabase(student.id, hasilTarget?.ujianId || activeUjian?.id)
+      .then((res) => {
+        if (!cancelled) setAnswerStats(res.stats);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showFinishedAlert, existingHasil?.id, lastCalculatedHasil?.id, examSession?.isCompleted, student.id, activeUjian?.id]);
 
   // Load or restore session on mount/activeUjian change
   useEffect(() => {
@@ -597,7 +618,7 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
     const scoreDiniyyah = diniyyahTotal > 0 ? Math.round((diniyyahCorrect / diniyyahTotal) * 100 * 0.3) : 0;
 
     const totalScore = scoreDiag + scoreTpu + scoreDiniyyah;
-    const passingGrade = activeUjian?.batasKelulusan || 70;
+    const passingGrade = activeUjian?.batasKelulusan ?? 70;
     const isPass = totalScore >= passingGrade;
 
     const hasilRecord: CbtHasilUjian = {
@@ -739,7 +760,8 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
             <div className="flex justify-between items-center p-4 bg-emerald-900 text-white rounded-xl shadow-md">
               <div>
                 <div className="text-[10px] text-emerald-300 font-bold uppercase">Nilai Total Akumulasi</div>
-                <div className="text-3xl font-black">{hasilToShow.nilaiTotal} / 100</div>
+                <div className="text-3xl font-black tabular-nums">{hasilToShow.nilaiTotal} / 100</div>
+                <div className="text-[10px] text-emerald-200 mt-0.5 tabular-nums">Passing Grade Kelulusan: &ge; {activeUjian?.batasKelulusan ?? 70}</div>
               </div>
               <div className="text-right">
                 <span
@@ -753,10 +775,41 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
                 </span>
               </div>
             </div>
+
+            {answerStats && answerStats.totalDijawab > 0 && (
+              <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/50 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                  <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Benar</span>
+                  </div>
+                  <div className="text-lg font-black text-emerald-800 dark:text-emerald-200 tabular-nums">{answerStats.jumlahBenar}</div>
+                </div>
+                <div className="p-2.5 bg-rose-50 dark:bg-rose-950/50 rounded-xl border border-rose-200 dark:border-rose-800">
+                  <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300 flex items-center justify-center gap-1">
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Salah</span>
+                  </div>
+                  <div className="text-lg font-black text-rose-800 dark:text-rose-200 tabular-nums">{answerStats.jumlahSalah}</div>
+                </div>
+                <div className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">Total Soal</div>
+                  <div className="text-lg font-black text-slate-800 dark:text-slate-200 tabular-nums">{answerStats.totalSoal}</div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowAnswerReviewModal(true)}
+            className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-lg transition-all flex items-center gap-2 cursor-pointer"
+          >
+            <Eye className="w-4 h-4" />
+            <span>Lihat Jawaban Benar &amp; Salah</span>
+          </button>
           <button
             onClick={() => {
               const school = getStoredSchoolInfo();
@@ -774,6 +827,20 @@ export const CbtPesertaPortal: React.FC<CbtPesertaPortalProps> = ({ student }) =
             Tutup Ringkasan Hasil
           </button>
         </div>
+
+        <CbtAnswerReviewModal
+          isOpen={showAnswerReviewModal}
+          onClose={() => setShowAnswerReviewModal(false)}
+          pesertaId={student.id}
+          ujianId={hasilToShow?.ujianId || activeUjian?.id}
+          namaPeserta={student.fullName}
+          registrationNumber={student.registrationNumber}
+          nilaiTotal={hasilToShow?.nilaiTotal}
+          nilaiDiagnostik={hasilToShow?.nilaiDiagnostik}
+          nilaiTpu={hasilToShow?.nilaiTpu}
+          nilaiDiniyyah={hasilToShow?.nilaiDiniyyah}
+          statusKelulusan={hasilToShow?.statusKelulusan}
+        />
       </div>
     );
   }

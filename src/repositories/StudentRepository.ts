@@ -210,7 +210,7 @@ export function mapRowToStudent(
       row.test_submitted ||
       (row.test_notes && row.test_notes.includes('[TEST_SUBMITTED:true]')) ||
       row.status === 'test_completed' ||
-      (row.final_score !== null && row.final_score !== undefined)
+      (row.final_score !== null && row.final_score !== undefined && Number(row.final_score) > 0)
     ),
     testAnswers: testAnswersObj,
     testScheduleDate: row.test_schedule_date || undefined,
@@ -392,8 +392,8 @@ export function mapStudentToRow(s: Partial<StudentData>): Record<string, any> {
       ? (cleanNotes ? `${cleanNotes} [TEST_SUBMITTED:true]` : '[TEST_SUBMITTED:true]')
       : cleanNotes;
   }
-  if (currentNotes) {
-    row.test_notes = currentNotes;
+  if (currentNotes || s.isTestActive !== undefined || s.testSubmitted !== undefined) {
+    row.test_notes = currentNotes || null;
   }
 
   if (s.testScheduleDate !== undefined) row.test_schedule_date = sanitizeDate(s.testScheduleDate);
@@ -502,7 +502,40 @@ function cleanLocalStudentCache(id: string): void {
   }
 }
 
-function mergeHasilUjianIntoStudent(s: StudentData, hu: any): StudentData {
+async function fetchUjianPassingInfo(): Promise<{
+  passingMap: Map<string, number>;
+  defaultPassingGrade: number;
+  activeUjianId: string;
+}> {
+  const passingMap = new Map<string, number>();
+  let defaultPassingGrade = 70;
+  let activeUjianId = '145eacad-ef02-4180-ba26-85b34d1649da';
+  try {
+    const { data: ujianRows } = await supabase
+      .from('ujian')
+      .select('id, status, batas_kelulusan, created_at')
+      .order('created_at', { ascending: false });
+    if (Array.isArray(ujianRows) && ujianRows.length > 0) {
+      ujianRows.forEach((u: any) => {
+        if (u.batas_kelulusan !== null && u.batas_kelulusan !== undefined) {
+          passingMap.set(u.id, Number(u.batas_kelulusan));
+        }
+      });
+      const active = ujianRows.find((u: any) => u.status === 'aktif') || ujianRows[0];
+      if (active) {
+        activeUjianId = active.id || activeUjianId;
+        if (active.batas_kelulusan !== null && active.batas_kelulusan !== undefined) {
+          defaultPassingGrade = Number(active.batas_kelulusan);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[StudentRepository] fetchUjianPassingInfo notice:', err);
+  }
+  return { passingMap, defaultPassingGrade, activeUjianId };
+}
+
+function mergeHasilUjianIntoStudent(s: StudentData, hu: any, passingGrade?: number): StudentData {
   if (!hu) return s;
   const diag = hu.nilai_diagnostik !== null && hu.nilai_diagnostik !== undefined ? Number(hu.nilai_diagnostik) : s.diagnosticScore;
   const gen = hu.nilai_tpu !== null && hu.nilai_tpu !== undefined ? Number(hu.nilai_tpu) : s.generalScore;
@@ -510,10 +543,15 @@ function mergeHasilUjianIntoStudent(s: StudentData, hu: any): StudentData {
   const finRaw = hu.nilai_akhir !== null && hu.nilai_akhir !== undefined ? Number(hu.nilai_akhir) : (hu.nilai_total !== null && hu.nilai_total !== undefined ? Number(hu.nilai_total) : s.finalScore);
   const fin = finRaw !== undefined ? finRaw : s.finalScore;
 
+  const isPass =
+    passingGrade !== undefined && fin !== undefined && fin !== null
+      ? Number(fin) >= passingGrade
+      : hu.status_kelulusan === 'LULUS';
+
   let newStatus = s.status;
-  if (hu.status_kelulusan === 'LULUS' && (!newStatus || newStatus === 'draft' || newStatus === 'form_verified' || newStatus === 'scheduled_test' || newStatus === 'test_completed')) {
+  if (isPass && (!newStatus || newStatus === 'draft' || newStatus === 'form_verified' || newStatus === 'scheduled_test' || newStatus === 'test_completed' || newStatus === 'failed')) {
     newStatus = 'passed';
-  } else if ((hu.status_kelulusan === 'TIDAK LULUS' || hu.status_kelulusan === 'BELUM LULUS') && (!newStatus || newStatus === 'draft' || newStatus === 'scheduled_test')) {
+  } else if (!isPass && (!newStatus || newStatus === 'draft' || newStatus === 'scheduled_test' || newStatus === 'test_completed')) {
     newStatus = 'failed';
   }
 
@@ -600,11 +638,14 @@ export const StudentRepository = {
         console.warn('StudentRepository.list users notice:', uErr);
       }
 
+      const { passingMap, defaultPassingGrade } = await fetchUjianPassingInfo();
+
       const mapped = (data || [])
         .map(row => {
           const s = mapRowToStudent(row, credsMap, userMap);
           const hu = hasilMap.get(s.id);
-          return mergeHasilUjianIntoStudent(s, hu);
+          const pg = hu?.ujian_id && passingMap.has(hu.ujian_id) ? passingMap.get(hu.ujian_id)! : defaultPassingGrade;
+          return mergeHasilUjianIntoStudent(s, hu, pg);
         })
         .filter(s => !isDemoStudentRecord(s));
       return { data: mapped, count: mapped.length, error: null };
@@ -632,9 +673,13 @@ export const StudentRepository = {
       }
       let student = mapRowToStudent(data);
       try {
-        const { data: hu } = await supabase.from('hasil_ujian').select('*').eq('peserta_id', id).maybeSingle();
+        const [{ data: hu }, { passingMap, defaultPassingGrade }] = await Promise.all([
+          supabase.from('hasil_ujian').select('*').eq('peserta_id', id).maybeSingle(),
+          fetchUjianPassingInfo(),
+        ]);
         if (hu) {
-          student = mergeHasilUjianIntoStudent(student, hu);
+          const pg = hu.ujian_id && passingMap.has(hu.ujian_id) ? passingMap.get(hu.ujian_id)! : defaultPassingGrade;
+          student = mergeHasilUjianIntoStudent(student, hu, pg);
         }
       } catch (huErr) {
         console.warn('Fetch student hasil_ujian error:', huErr);
@@ -665,9 +710,13 @@ export const StudentRepository = {
       }
       let student = mapRowToStudent(data);
       try {
-        const { data: hu } = await supabase.from('hasil_ujian').select('*').eq('peserta_id', student.id).maybeSingle();
+        const [{ data: hu }, { passingMap, defaultPassingGrade }] = await Promise.all([
+          supabase.from('hasil_ujian').select('*').eq('peserta_id', student.id).maybeSingle(),
+          fetchUjianPassingInfo(),
+        ]);
         if (hu) {
-          student = mergeHasilUjianIntoStudent(student, hu);
+          const pg = hu.ujian_id && passingMap.has(hu.ujian_id) ? passingMap.get(hu.ujian_id)! : defaultPassingGrade;
+          student = mergeHasilUjianIntoStudent(student, hu, pg);
         }
       } catch (huErr) {
         console.warn('Fetch student hasil_ujian by email error:', huErr);
@@ -923,14 +972,20 @@ export const StudentRepository = {
       if (updates.finalScore !== undefined || updates.diagnosticScore !== undefined || updates.generalScore !== undefined || updates.religiousScore !== undefined) {
         try {
           const finalScore = updates.finalScore !== undefined ? updates.finalScore : mapped.finalScore || 0;
+          const { defaultPassingGrade, activeUjianId } = await fetchUjianPassingInfo();
+          const isExplicitPass =
+            updates.status === 'passed' ||
+            mapped.status === 'passed' ||
+            updates.status === 're_registered';
+          const isPassedByGrade = finalScore >= defaultPassingGrade;
           await supabase.from('hasil_ujian').upsert({
             peserta_id: id,
-            ujian_id: '145eacad-ef02-4180-ba26-85b34d1649da',
+            ujian_id: activeUjianId,
             nilai_diagnostik: updates.diagnosticScore ?? mapped.diagnosticScore ?? 0,
             nilai_tpu: updates.generalScore ?? mapped.generalScore ?? 0,
             nilai_diniyyah: updates.religiousScore ?? mapped.religiousScore ?? 0,
             nilai_akhir: finalScore,
-            status_kelulusan: (updates.status === 'passed' || mapped.status === 'passed' || updates.status === 're_registered' || finalScore >= 70) ? 'LULUS' : 'BELUM LULUS',
+            status_kelulusan: (isExplicitPass || isPassedByGrade) ? 'LULUS' : 'BELUM LULUS',
             waktu_selesai: new Date().toISOString(),
           }, { onConflict: 'ujian_id,peserta_id' });
         } catch (huErr) {

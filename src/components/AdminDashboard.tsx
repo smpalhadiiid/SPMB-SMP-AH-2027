@@ -62,7 +62,12 @@ import { generateUUID } from '../utils/uuid';
 import { StudentRepository } from '../repositories/StudentRepository';
 import { ClassQuotaRepository } from '../repositories/ClassQuotaRepository';
 import { getStudentCategory, getTotalBamCost, normalizeBamGender } from '../utils/bamPricing';
-import { saveHasilUjianSupabase } from '../services/cbtSupabaseService';
+import {
+  saveHasilUjianSupabase,
+  fetchUjianSupabase,
+  getValidDatabaseUjianId,
+  resolvePassingGrade,
+} from '../services/cbtSupabaseService';
 import { EditStudentModal } from './EditStudentModal';
 import Swal from 'sweetalert2';
 
@@ -1073,20 +1078,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     onUpdateStudents(updated);
 
-    // Sync to Supabase hasil_ujian directly to prevent discrepancies
-    saveHasilUjianSupabase({
-      id: `hasil_cbt_${editingScoreStudent.id}`,
-      ujianId: '145eacad-ef02-4180-ba26-85b34d1649da',
-      pesertaId: editingScoreStudent.id,
-      registrationNumber: editingScoreStudent.registrationNumber || '',
-      namaPeserta: editingScoreStudent.fullName,
-      nilaiDiagnostik: diagScore,
-      nilaiTpu: generalScore,
-      nilaiDiniyyah: relScore,
-      nilaiTotal: weighted,
-      statusKelulusan: weighted >= 70 ? 'LULUS' : 'BELUM LULUS',
-      tanggalUjian: new Date().toISOString().split('T')[0],
-    }).catch(err => console.warn('saveHasilUjianSupabase in handleSaveGrades notice:', err));
+    // Sync to Supabase hasil_ujian directly using inputted passing grade
+    (async () => {
+      try {
+        const [validUjianId, ujianList] = await Promise.all([
+          getValidDatabaseUjianId(),
+          fetchUjianSupabase(),
+        ]);
+        const passingGrade = resolvePassingGrade(ujianList, validUjianId);
+        await saveHasilUjianSupabase({
+          id: `hasil_${validUjianId}_${editingScoreStudent.id}`,
+          ujianId: validUjianId,
+          pesertaId: editingScoreStudent.id,
+          registrationNumber: editingScoreStudent.registrationNumber || '',
+          namaPeserta: editingScoreStudent.fullName,
+          nilaiDiagnostik: diagScore,
+          nilaiTpu: generalScore,
+          nilaiDiniyyah: relScore,
+          nilaiTotal: weighted,
+          statusKelulusan: weighted >= passingGrade ? 'LULUS' : 'BELUM LULUS',
+          tanggalUjian: new Date().toISOString().split('T')[0],
+        });
+      } catch (err) {
+        console.warn('saveHasilUjianSupabase in handleSaveGrades notice:', err);
+      }
+    })();
 
     setEditingScoreStudent(null);
   };

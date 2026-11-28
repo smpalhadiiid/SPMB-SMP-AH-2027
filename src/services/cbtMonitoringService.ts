@@ -1,5 +1,5 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from '../utils/supabaseClient';
+import { supabase, isSupabaseConfigured } from '../utils/supabaseClient';
 import {
   StudentData,
   CbtMonitoringStatus,
@@ -129,130 +129,194 @@ export function determineParticipantStatus(params: {
 }
 
 // =====================================================================
-// 1. SUPABASE REALTIME SUBSCRIPTION
+// 1. SUPABASE REALTIME SUBSCRIPTION (POOLED BROADCAST + UNIQUE DB SYNC)
 // =====================================================================
 
-let activeMonitoringChannel: RealtimeChannel | null = null;
-let currentExamChannelId: string | null = null;
+// Pool broadcast channel per examId agar tidak saling menimpa / thrash
+const broadcastChannelsPool = new Map<string, RealtimeChannel>();
+// Kumpulan listener callback monitoring aktif per examId
+const monitoringListeners = new Map<string, Set<MonitoringChannelCallbacks>>();
+let dbChannelSequence = 0;
 
-// Channel khusus pengiriman broadcast peserta
-let participantChannel: RealtimeChannel | null = null;
-let participantExamId: string | null = null;
+function notifyMonitoringListeners(
+  examId: string,
+  type: 'heartbeat' | 'activity',
+  payload: any
+) {
+  const listeners = monitoringListeners.get(examId);
+  if (!listeners || listeners.size === 0) return;
+  listeners.forEach((cb) => {
+    try {
+      if (type === 'heartbeat') {
+        cb.onHeartbeat?.(payload);
+      } else {
+        cb.onActivity?.(payload);
+      }
+    } catch (err) {
+      console.warn('Monitoring listener callback error:', err);
+    }
+  });
+}
 
 export function getOrCreateParticipantChannel(examId: string): RealtimeChannel {
-  if (participantChannel && participantExamId === examId) {
-    return participantChannel;
+  const existing = broadcastChannelsPool.get(examId);
+  if (existing && (existing as any).state !== 'closed' && (existing as any).state !== 'errored') {
+    return existing;
   }
-  if (participantChannel) {
-    try {
-      supabase.removeChannel(participantChannel);
-    } catch {}
-  }
-  participantExamId = examId;
-  participantChannel = supabase.channel(`cbt-live-room-${examId}`, {
-    config: { broadcast: { ack: false, self: false } },
+
+  const channelName = `cbt-live-room-${examId}`;
+  // Cek apakah Supabase client sudah memiliki channel dengan topik yang sama
+  try {
+    const existingInClient = supabase
+      .getChannels()
+      .find((ch) => ch.topic === `realtime:${channelName}`);
+    if (existingInClient && (existingInClient as any).state !== 'closed' && (existingInClient as any).state !== 'errored') {
+      broadcastChannelsPool.set(examId, existingInClient);
+      return existingInClient;
+    }
+  } catch {}
+
+  const channel = supabase.channel(channelName, {
+    config: {
+      broadcast: { ack: false, self: false },
+    },
   });
-  participantChannel.subscribe();
-  return participantChannel;
+
+  // Daftarkan listener broadcast SEBELUM subscribe() — JANGAN pernah menambahkan postgres_changes di channel broadcast ini
+  try {
+    channel.on('broadcast', { event: 'heartbeat' }, ({ payload }) => {
+      if (payload && payload.participant_id) {
+        if (!activeSessionsCache[examId]) activeSessionsCache[examId] = {};
+        activeSessionsCache[examId][payload.participant_id] = payload;
+        if (!activeSessionsCache['GLOBAL']) activeSessionsCache['GLOBAL'] = {};
+        activeSessionsCache['GLOBAL'][payload.participant_id] = payload;
+        notifyMonitoringListeners(examId, 'heartbeat', payload);
+      }
+    });
+
+    channel.on('broadcast', { event: 'activity' }, ({ payload }) => {
+      if (payload && payload.participantId) {
+        if (!activeActivitiesCache[examId]) activeActivitiesCache[examId] = [];
+        activeActivitiesCache[examId].unshift(payload);
+        if (activeActivitiesCache[examId].length > 200) {
+          activeActivitiesCache[examId].pop();
+        }
+        notifyMonitoringListeners(examId, 'activity', payload);
+      }
+    });
+
+    channel.subscribe((status) => {
+      const listeners = monitoringListeners.get(examId);
+      if (!listeners) return;
+      listeners.forEach((cb) => {
+        if (status === 'SUBSCRIBED') {
+          cb.onStatusChange?.('connected');
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          cb.onStatusChange?.('polling');
+        }
+      });
+    });
+  } catch (err) {
+    console.warn('Realtime broadcast channel subscribe notice:', err);
+  }
+
+  broadcastChannelsPool.set(examId, channel);
+  return channel;
 }
 
 /**
  * Inisialisasi Supabase Realtime Channel untuk Monitoring Ujian
+ * Menggunakan channel broadcast terpisah + channel postgres_changes unik per mount
+ * agar tidak pernah memicu error "cannot add postgres_changes callbacks after subscribe()".
  */
 export function subscribeToCbtMonitoringChannel(
   examId: string,
   callbacks: MonitoringChannelCallbacks
 ): () => void {
-  // Bersihkan channel sebelumnya jika berbeda
-  if (activeMonitoringChannel) {
-    supabase.removeChannel(activeMonitoringChannel);
-    activeMonitoringChannel = null;
-    currentExamChannelId = null;
+  if (!isSupabaseConfigured()) {
+    callbacks.onStatusChange?.('polling');
+    return () => {};
   }
 
-  currentExamChannelId = examId;
-  const channelName = `cbt-live-room-${examId}`;
+  // 1. Daftarkan callback pada pool broadcast channel (aman meski dipanggil berulang / banyak user)
+  let listenersSet = monitoringListeners.get(examId);
+  if (!listenersSet) {
+    listenersSet = new Set<MonitoringChannelCallbacks>();
+    monitoringListeners.set(examId, listenersSet);
+  }
+  listenersSet.add(callbacks);
 
-  const channel = supabase.channel(channelName, {
-    config: {
-      broadcast: { ack: true, self: false },
-      presence: { key: examId },
-    },
-  });
-
-  // 1. Listen Broadcast Heartbeat
-  channel.on('broadcast', { event: 'heartbeat' }, ({ payload }) => {
-    if (payload && payload.participant_id) {
-      if (!activeSessionsCache[examId]) activeSessionsCache[examId] = {};
-      activeSessionsCache[examId][payload.participant_id] = payload;
-      if (!activeSessionsCache['GLOBAL']) activeSessionsCache['GLOBAL'] = {};
-      activeSessionsCache['GLOBAL'][payload.participant_id] = payload;
-      callbacks.onHeartbeat?.(payload);
-    }
-  });
-
-  // 2. Listen Broadcast Activity Log
-  channel.on('broadcast', { event: 'activity' }, ({ payload }) => {
-    if (payload && payload.participantId) {
-      if (!activeActivitiesCache[examId]) activeActivitiesCache[examId] = [];
-      activeActivitiesCache[examId].unshift(payload);
-      if (activeActivitiesCache[examId].length > 200) {
-        activeActivitiesCache[examId].pop();
-      }
-      callbacks.onActivity?.(payload);
-    }
-  });
-
-  // 3. Listen Postgres Changes pada jawaban_peserta dan hasil_ujian
-  channel.on(
-    'postgres_changes',
-    { event: '*', schema: 'public', table: 'jawaban_peserta' },
-    (payload) => {
-      callbacks.onDbChange?.('jawaban_peserta', payload);
-    }
-  );
-
-  channel.on(
-    'postgres_changes',
-    { event: '*', schema: 'public', table: 'hasil_ujian' },
-    (payload) => {
-      callbacks.onDbChange?.('hasil_ujian', payload);
-    }
-  );
-
-  // 4. Listen Postgres Changes pada students (status ujian, submit)
-  channel.on(
-    'postgres_changes',
-    { event: '*', schema: 'public', table: 'students' },
-    (payload) => {
-      callbacks.onDbChange?.('students', payload);
-    }
-  );
-
-  // 5. Listen Postgres Changes pada spmb_app_state (SSOT backup)
-  channel.on(
-    'postgres_changes',
-    { event: '*', schema: 'public', table: 'spmb_app_state' },
-    (payload) => {
-      callbacks.onDbChange?.('spmb_app_state', payload);
-    }
-  );
-
-  channel.subscribe((status) => {
-    if (status === 'SUBSCRIBED') {
+  let broadcastCh: RealtimeChannel | null = null;
+  try {
+    broadcastCh = getOrCreateParticipantChannel(examId);
+    if ((broadcastCh as any)?.state === 'joined') {
       callbacks.onStatusChange?.('connected');
-    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-      callbacks.onStatusChange?.('polling');
     }
-  });
+  } catch (err) {
+    console.warn('Realtime monitoring broadcast init notice:', err);
+  }
 
-  activeMonitoringChannel = channel;
+  // 2. Buat channel khusus postgres_changes dengan nama UNIK setiap kali subscribe
+  let dbChannel: RealtimeChannel | null = null;
+  try {
+    dbChannelSequence += 1;
+    const uniqueDbChannelName = `cbt-db-sync-${examId}-${dbChannelSequence}-${Math.random().toString(36).slice(2, 7)}`;
+    dbChannel = supabase.channel(uniqueDbChannelName);
+
+    dbChannel
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'jawaban_peserta' },
+        (payload) => {
+          callbacks.onDbChange?.('jawaban_peserta', payload);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'hasil_ujian' },
+        (payload) => {
+          callbacks.onDbChange?.('hasil_ujian', payload);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'students' },
+        (payload) => {
+          callbacks.onDbChange?.('students', payload);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'spmb_app_state' },
+        (payload) => {
+          callbacks.onDbChange?.('spmb_app_state', payload);
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          callbacks.onStatusChange?.('connected');
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          callbacks.onStatusChange?.('polling');
+        }
+      });
+  } catch (err) {
+    console.warn('Realtime postgres_changes monitoring fallback to polling:', err);
+    callbacks.onStatusChange?.('polling');
+  }
 
   return () => {
-    if (activeMonitoringChannel) {
-      supabase.removeChannel(activeMonitoringChannel);
-      activeMonitoringChannel = null;
-      currentExamChannelId = null;
+    const currentSet = monitoringListeners.get(examId);
+    if (currentSet) {
+      currentSet.delete(callbacks);
+      if (currentSet.size === 0) {
+        monitoringListeners.delete(examId);
+      }
+    }
+    if (dbChannel) {
+      try {
+        supabase.removeChannel(dbChannel);
+      } catch {}
+      dbChannel = null;
     }
   };
 }
@@ -261,99 +325,122 @@ export function subscribeToCbtMonitoringChannel(
 // 2. PESERTA: KIRIM HEARTBEAT KE SUPABASE
 // =====================================================================
 
-let lastSentHeartbeatTime = 0;
+const lastSentHeartbeatByParticipant: Record<string, number> = {};
 
 /**
- * Mengirim Heartbeat Peserta secara efisien ke Supabase Realtime & Database SSOT
+ * Mengirim Heartbeat Peserta secara efisien & aman concurrency ke Supabase Realtime & Database SSOT
  */
 export async function sendCbtHeartbeatSupabase(heartbeat: CbtHeartbeatPayload): Promise<boolean> {
   const now = Date.now();
-  // Hindari spam heartbeat berlebihan (< 1.5 detik)
-  if (now - lastSentHeartbeatTime < 1500) {
-    return true;
-  }
-  lastSentHeartbeatTime = now;
-
   const examId = heartbeat.exam_id;
   const participantId = heartbeat.participant_id;
+  const throttleKey = `${examId}_${participantId}`;
 
-  // Update memory cache
+  // Hindari spam heartbeat berlebihan per peserta (< 1.5 detik)
+  if (now - (lastSentHeartbeatByParticipant[throttleKey] || 0) < 1500) {
+    return true;
+  }
+  lastSentHeartbeatByParticipant[throttleKey] = now;
+
+  // Update memory cache lokal
   if (!activeSessionsCache[examId]) activeSessionsCache[examId] = {};
   activeSessionsCache[examId][participantId] = heartbeat;
   if (!activeSessionsCache['GLOBAL']) activeSessionsCache['GLOBAL'] = {};
   activeSessionsCache['GLOBAL'][participantId] = heartbeat;
 
-  // 1. Broadcast langsung melalui Supabase Realtime Channel
+  // 1. Broadcast langsung melalui Supabase Realtime Channel (non-blocking)
   try {
-    const ch = (activeMonitoringChannel && currentExamChannelId === examId)
-      ? activeMonitoringChannel
-      : getOrCreateParticipantChannel(examId);
-    
+    const ch = getOrCreateParticipantChannel(examId);
     ch.send({
       type: 'broadcast',
       event: 'heartbeat',
       payload: heartbeat,
-    });
+    }).catch(() => {});
 
-    // Broadcast juga ke channel monitoring global ALL_EXAMS jika admin sedang memantau mode global
     if (examId !== 'ALL_EXAMS') {
       const globalCh = getOrCreateParticipantChannel('ALL_EXAMS');
       globalCh.send({
         type: 'broadcast',
         event: 'heartbeat',
         payload: heartbeat,
-      });
+      }).catch(() => {});
     }
   } catch (err) {
     console.warn('Realtime broadcast heartbeat error:', err);
   }
 
-  // 2. Fallback sync via backend Express route (aman concurrency & merge SSOT)
+  // 2. Sync terpusat via backend Express route (memiliki antrean/merge aman untuk banyak user bersamaan)
+  let serverSynced = false;
   try {
-    fetch('/api/cbt/heartbeat', {
+    const resp = await fetch('/api/cbt/heartbeat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(heartbeat),
-    }).catch(() => {});
+    });
+    if (resp.ok) {
+      serverSynced = true;
+    }
   } catch {}
 
-  // 3. Simpan secara persisten ke database Supabase (spmb_app_state & log_ujian) sebagai SSOT
+  // 3. Simpan per-baris peserta (students & log_ujian tidak saling menimpa antar peserta)
+  //    Hanya fallback read-merge spmb_app_state jika endpoint server tidak tersedia
   try {
-    const key = getSessionsStateKey(examId);
-    // Merge dengan cache
-    const existing = { ...(activeSessionsCache[examId] || {}) };
-    existing[participantId] = heartbeat;
-
-    await Promise.all([
-      supabase.from('spmb_app_state').upsert({
-        key,
-        payload: existing,
-        updated_at: new Date().toISOString(),
-      }),
-      supabase.from('spmb_app_state').upsert({
-        key: 'cbt_live_all_sessions',
-        payload: { ...(activeSessionsCache['GLOBAL'] || {}), [participantId]: heartbeat },
-        updated_at: new Date().toISOString(),
-      }),
-      // Pastikan status ujian di tabel students terupdate
+    const tasks: PromiseLike<any>[] = [
       supabase.from('students').update({
         is_test_active: !heartbeat.isSubmitted && heartbeat.remaining_seconds > 0,
         test_submitted: Boolean(heartbeat.isSubmitted),
         updated_at: new Date().toISOString(),
       }).eq('id', participantId),
-      // Simpan catatan heartbeat ke tabel audit log_ujian jika ID UUID valid
-      (UUID_REGEX.test(examId) ? supabase.from('log_ujian').upsert({
-        id: `log_${examId}_${participantId}`,
-        ujian_id: examId,
-        peserta_id: participantId,
-        nama_peserta: heartbeat.user_id || participantId,
-        nomor_soal_terakhir: heartbeat.current_question || 1,
-        sisa_waktu: heartbeat.remaining_seconds || 0,
-        status_online: heartbeat.connection_status === 'online' ? 'ONLINE' : 'OFFLINE',
-        is_submitted: Boolean(heartbeat.isSubmitted),
-        updated_at: new Date().toISOString(),
-      }) : Promise.resolve(null)),
-    ]);
+    ];
+
+    if (UUID_REGEX.test(examId)) {
+      tasks.push(
+        supabase.from('log_ujian').upsert({
+          id: `log_${examId}_${participantId}`,
+          ujian_id: examId,
+          peserta_id: participantId,
+          nama_peserta: heartbeat.user_id || participantId,
+          nomor_soal_terakhir: heartbeat.current_question || 1,
+          sisa_waktu: heartbeat.remaining_seconds || 0,
+          status_online: heartbeat.connection_status === 'online' ? 'ONLINE' : 'OFFLINE',
+          is_submitted: Boolean(heartbeat.isSubmitted),
+          updated_at: new Date().toISOString(),
+        })
+      );
+    }
+
+    if (!serverSynced) {
+      // Safe read-modify-merge agar tidak menghapus sesi peserta lain saat banyak user aktif
+      const key = getSessionsStateKey(examId);
+      const [examRowRes, globalRowRes] = await Promise.all([
+        supabase.from('spmb_app_state').select('payload').eq('key', key).maybeSingle(),
+        supabase.from('spmb_app_state').select('payload').eq('key', 'cbt_live_all_sessions').maybeSingle(),
+      ]);
+
+      const mergedExamSessions = {
+        ...((examRowRes.data?.payload && typeof examRowRes.data.payload === 'object') ? examRowRes.data.payload : {}),
+        [participantId]: heartbeat,
+      };
+      const mergedGlobalSessions = {
+        ...((globalRowRes.data?.payload && typeof globalRowRes.data.payload === 'object') ? globalRowRes.data.payload : {}),
+        [participantId]: heartbeat,
+      };
+
+      tasks.push(
+        supabase.from('spmb_app_state').upsert({
+          key,
+          payload: mergedExamSessions,
+          updated_at: new Date().toISOString(),
+        }),
+        supabase.from('spmb_app_state').upsert({
+          key: 'cbt_live_all_sessions',
+          payload: mergedGlobalSessions,
+          updated_at: new Date().toISOString(),
+        })
+      );
+    }
+
+    await Promise.all(tasks);
   } catch (err) {
     console.warn('Persist heartbeat to Supabase state notice:', err);
   }
@@ -395,15 +482,12 @@ export async function recordCbtActivityLogSupabase(activity: Omit<CbtActivityLog
 
   // 1. Broadcast via Realtime Channel
   try {
-    const ch = (activeMonitoringChannel && currentExamChannelId === examId)
-      ? activeMonitoringChannel
-      : getOrCreateParticipantChannel(examId);
-
+    const ch = getOrCreateParticipantChannel(examId);
     ch.send({
       type: 'broadcast',
       event: 'activity',
       payload: fullItem,
-    });
+    }).catch(() => {});
 
     if (examId !== 'ALL_EXAMS') {
       const globalCh = getOrCreateParticipantChannel('ALL_EXAMS');
@@ -411,32 +495,39 @@ export async function recordCbtActivityLogSupabase(activity: Omit<CbtActivityLog
         type: 'broadcast',
         event: 'activity',
         payload: fullItem,
-      });
+      }).catch(() => {});
     }
   } catch {}
 
-  // 2. Sync to Express API
+  // 2. Sync terpusat via Express API (merge aman antar banyak user)
+  let serverSynced = false;
   try {
-    fetch('/api/cbt/activity', {
+    const resp = await fetch('/api/cbt/activity', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(fullItem),
-    }).catch(() => {});
+    });
+    if (resp.ok) {
+      serverSynced = true;
+    }
   } catch {}
 
-  // 3. Persist to Supabase Database spmb_app_state
-  try {
-    const key = getActivitiesStateKey(examId);
-    const existingList = activeActivitiesCache[examId] || [];
-    const capped = existingList.slice(0, 150);
+  // 3. Fallback read-merge-upsert ke Supabase Database hanya jika API server tidak terjangkau
+  if (!serverSynced) {
+    try {
+      const key = getActivitiesStateKey(examId);
+      const { data: existingRow } = await supabase.from('spmb_app_state').select('payload').eq('key', key).maybeSingle();
+      const existingList: any[] = Array.isArray(existingRow?.payload) ? existingRow.payload : [];
+      const merged = [fullItem, ...existingList.filter((it: any) => it?.id !== fullItem.id)].slice(0, 150);
 
-    await supabase.from('spmb_app_state').upsert({
-      key,
-      payload: capped,
-      updated_at: new Date().toISOString(),
-    });
-  } catch (err) {
-    console.warn('Persist activity log to Supabase notice:', err);
+      await supabase.from('spmb_app_state').upsert({
+        key,
+        payload: merged,
+        updated_at: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.warn('Persist activity log to Supabase notice:', err);
+    }
   }
 
   return true;
@@ -457,6 +548,30 @@ export async function fetchCbtLiveMonitoringFromSupabase(
 }> {
   let isFromSupabase = false;
   const isGlobalExam = !examId || examId === 'ALL' || examId === 'ALL_EXAMS';
+
+  // 0. Fetch Ujian Passing Grade (batas_kelulusan) from Supabase
+  const ujianPassingMap: Record<string, number> = {};
+  let defaultPassingGrade = 70;
+  try {
+    const { data: ujianRows } = await supabase
+      .from('ujian')
+      .select('id, status, batas_kelulusan, created_at')
+      .order('created_at', { ascending: false });
+    if (Array.isArray(ujianRows) && ujianRows.length > 0) {
+      ujianRows.forEach((u: any) => {
+        if (u.batas_kelulusan !== null && u.batas_kelulusan !== undefined) {
+          ujianPassingMap[u.id] = Number(u.batas_kelulusan);
+        }
+      });
+      const activeUjian = ujianRows.find((u: any) => u.status === 'aktif') || ujianRows[0];
+      if (activeUjian && activeUjian.batas_kelulusan !== null && activeUjian.batas_kelulusan !== undefined) {
+        defaultPassingGrade = Number(activeUjian.batas_kelulusan);
+      }
+    }
+  } catch {}
+  const activeExamPassingGrade = (!isGlobalExam && ujianPassingMap[examId] !== undefined)
+    ? ujianPassingMap[examId]
+    : defaultPassingGrade;
 
   // 1. Fetch Hasil Ujian (Submit status & scores)
   let hasilMap: Record<string, CbtHasilUjian> = {};
@@ -479,6 +594,10 @@ export async function fetchCbtLiveMonitoringFromSupabase(
     if (!hasilErr && hasilData) {
       isFromSupabase = true;
       hasilData.forEach((row: any) => {
+        const score = Number(row.nilai_akhir ?? row.nilai_total ?? 0);
+        const pg = row.ujian_id && ujianPassingMap[row.ujian_id] !== undefined
+          ? ujianPassingMap[row.ujian_id]
+          : activeExamPassingGrade;
         hasilMap[row.peserta_id] = {
           id: row.id,
           ujianId: row.ujian_id,
@@ -488,8 +607,8 @@ export async function fetchCbtLiveMonitoringFromSupabase(
           nilaiDiagnostik: Number(row.nilai_diagnostik || 0),
           nilaiTpu: Number(row.nilai_tpu || 0),
           nilaiDiniyyah: Number(row.nilai_diniyyah || 0),
-          nilaiTotal: Number(row.nilai_akhir ?? row.nilai_total ?? 0),
-          statusKelulusan: row.status_kelulusan === 'LULUS' ? 'LULUS' : 'BELUM LULUS',
+          nilaiTotal: score,
+          statusKelulusan: score >= pg ? 'LULUS' : 'BELUM LULUS',
           tanggalUjian: row.waktu_selesai || row.tanggal_ujian || row.created_at,
         };
       });
@@ -771,7 +890,7 @@ export async function fetchCbtLiveMonitoringFromSupabase(
       nilaiTpu: std.generalScore || 0,
       nilaiDiniyyah: std.religiousScore || 0,
       nilaiTotal: std.finalScore || 0,
-      statusKelulusan: (std.finalScore || 0) >= 70 ? 'LULUS' : 'BELUM LULUS',
+      statusKelulusan: (std.finalScore || 0) >= activeExamPassingGrade ? 'LULUS' : 'BELUM LULUS',
       tanggalUjian: std.updatedAt || new Date().toISOString(),
     } : undefined);
 

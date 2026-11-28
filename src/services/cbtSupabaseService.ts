@@ -7,9 +7,35 @@ import {
   getCbtUjian, saveCbtUjian,
   getCbtHasilUjian, saveCbtHasilUjian,
   getCbtLogUjian, saveCbtLogUjian,
-  getDeletedHasilIds, addDeletedHasilId, deleteCbtHasilUjianLocal, deleteAllCbtHasilUjianLocal,
+  getDeletedHasilIds, addDeletedHasilId, removeDeletedHasilId, deleteCbtHasilUjianLocal, deleteAllCbtHasilUjianLocal,
   DEFAULT_CBT_KATEGORI, DEFAULT_CBT_SOAL, DEFAULT_CBT_UJIAN
 } from '../utils/cbtStorage';
+
+export interface CbtAnswerStats {
+  pesertaId: string;
+  totalSoal: number;
+  totalDijawab: number;
+  jumlahBenar: number;
+  jumlahSalah: number;
+  belumDijawab: number;
+}
+
+export interface CbtAnswerDetailItem {
+  soalId: string;
+  nomor: number;
+  kategoriKode: string;
+  pertanyaan: string;
+  pilihanA: string;
+  pilihanB: string;
+  pilihanC: string;
+  pilihanD: string;
+  kunciJawaban: 'A' | 'B' | 'C' | 'D';
+  kunciText: string;
+  jawabanPeserta: string | null;
+  jawabanPesertaText: string | null;
+  status: 'benar' | 'salah' | 'kosong';
+  bobot: number;
+}
 
 const INDEX_TO_LETTER = ['A', 'B', 'C', 'D'];
 const LETTER_TO_INDEX: Record<string, number> = { A: 0, B: 1, C: 2, D: 3 };
@@ -383,6 +409,109 @@ export async function syncAndSaveSelectedSoalToSupabase(soalList: CbtSoal[]): Pr
 // ==========================================
 // 3. JADWAL UJIAN SERVICE
 // ==========================================
+export function parsePassingGradeValue(val: unknown, fallback: number = 70): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+export function resolvePassingGrade(ujianList: Array<Partial<CbtUjian>>, ujianId?: string): number {
+  if (ujianList && ujianList.length > 0) {
+    const matched = ujianId ? ujianList.find((u) => u.id === ujianId) : undefined;
+    const active = ujianList.find((u) => u.status === 'aktif') || ujianList[0];
+    const target = matched || active;
+    if (target) {
+      return parsePassingGradeValue(target.batasKelulusan, 70);
+    }
+  }
+  const localList = getCbtUjian();
+  if (localList.length > 0) {
+    const matchedLocal = ujianId ? localList.find((u) => u.id === ujianId) : undefined;
+    const activeLocal = localList.find((u) => u.status === 'aktif') || localList[0];
+    const targetLocal = matchedLocal || activeLocal;
+    if (targetLocal) {
+      return parsePassingGradeValue(targetLocal.batasKelulusan, 70);
+    }
+  }
+  return 70;
+}
+
+export async function syncHasilKelulusanByUjianSupabase(ujianId: string, passingGrade: number): Promise<void> {
+  try {
+    const { data: hasilRows, error } = await supabase
+      .from('hasil_ujian')
+      .select('id, peserta_id, nilai_akhir, status_kelulusan')
+      .eq('ujian_id', ujianId);
+
+    if (!error && Array.isArray(hasilRows) && hasilRows.length > 0) {
+      const toPassIds: string[] = [];
+      const toFailIds: string[] = [];
+      const passParticipantIds: string[] = [];
+      const failParticipantIds: string[] = [];
+
+      hasilRows.forEach((row: any) => {
+        const score = Number(row.nilai_akhir ?? 0);
+        const nextStatus = score >= passingGrade ? 'LULUS' : 'BELUM LULUS';
+        if (row.status_kelulusan !== nextStatus) {
+          if (nextStatus === 'LULUS') {
+            toPassIds.push(row.id);
+          } else {
+            toFailIds.push(row.id);
+          }
+        }
+        if (row.peserta_id) {
+          if (nextStatus === 'LULUS') {
+            passParticipantIds.push(row.peserta_id);
+          } else {
+            failParticipantIds.push(row.peserta_id);
+          }
+        }
+      });
+
+      if (toPassIds.length > 0) {
+        await supabase.from('hasil_ujian').update({ status_kelulusan: 'LULUS' }).in('id', toPassIds);
+      }
+      if (toFailIds.length > 0) {
+        await supabase.from('hasil_ujian').update({ status_kelulusan: 'BELUM LULUS' }).in('id', toFailIds);
+      }
+
+      // Sync student status only for auto-evaluated CBT statuses (preserve manual/final admission stages)
+      if (passParticipantIds.length > 0) {
+        await supabase
+          .from('students')
+          .update({ status: 'passed', updated_at: new Date().toISOString() })
+          .in('id', passParticipantIds)
+          .in('status', ['test_completed', 'failed', 'scheduled_test']);
+      }
+      if (failParticipantIds.length > 0) {
+        await supabase
+          .from('students')
+          .update({ status: 'failed', updated_at: new Date().toISOString() })
+          .in('id', failParticipantIds)
+          .in('status', ['test_completed', 'passed', 'scheduled_test']);
+      }
+    }
+
+    // Update local hasil cache as well
+    const localHasil = getCbtHasilUjian();
+    if (localHasil.length > 0) {
+      const updatedLocal = localHasil.map((h) =>
+        h.ujianId === ujianId || !h.ujianId
+          ? { ...h, statusKelulusan: (h.nilaiTotal >= passingGrade ? 'LULUS' : 'BELUM LULUS') as 'LULUS' | 'BELUM LULUS' }
+          : h
+      );
+      saveCbtHasilUjian(updatedLocal);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cbt_hasil_updated', { detail: { ujianId, passingGrade } }));
+      window.dispatchEvent(new CustomEvent('spmb_student_updated', { detail: { ujianId } }));
+    }
+  } catch (err) {
+    console.warn('syncHasilKelulusanByUjianSupabase notice:', err);
+  }
+}
+
 export async function fetchUjianSupabase(): Promise<CbtUjian[]> {
   try {
     const { data, error } = await supabase
@@ -401,12 +530,12 @@ export async function fetchUjianSupabase(): Promise<CbtUjian[]> {
       gelombang: item.gelombang || 'Gelombang 1',
       tanggal: item.tanggal,
       jamMulai: item.jam_mulai,
-      durasiMinutes: Number(item.durasi || 90),
+      durasiMinutes: item.durasi !== null && item.durasi !== undefined ? Number(item.durasi) : 90,
       status: (item.status || 'aktif') as 'draft' | 'aktif' | 'selesai',
-      jumlahDiagnostik: Number(item.jumlah_diagnostik || 6),
-      jumlahTpu: Number(item.jumlah_tpu || 8),
-      jumlahDiniyyah: Number(item.jumlah_diniyyah || 6),
-      batasKelulusan: Number(item.batas_kelulusan || 70),
+      jumlahDiagnostik: item.jumlah_diagnostik !== null && item.jumlah_diagnostik !== undefined ? Number(item.jumlah_diagnostik) : 6,
+      jumlahTpu: item.jumlah_tpu !== null && item.jumlah_tpu !== undefined ? Number(item.jumlah_tpu) : 8,
+      jumlahDiniyyah: item.jumlah_diniyyah !== null && item.jumlah_diniyyah !== undefined ? Number(item.jumlah_diniyyah) : 6,
+      batasKelulusan: parsePassingGradeValue(item.batas_kelulusan, 70),
     }));
 
     saveCbtUjian(result);
@@ -419,18 +548,19 @@ export async function fetchUjianSupabase(): Promise<CbtUjian[]> {
 
 export async function createUjianSupabase(ujian: Omit<CbtUjian, 'id'> & { id?: string }): Promise<CbtUjian> {
   const id = ujian.id || generateUUID();
+  const passingGrade = parsePassingGradeValue(ujian.batasKelulusan, 70);
   const payload = {
     id,
     nama_ujian: ujian.namaUjian,
     gelombang: ujian.gelombang || 'Gelombang 1',
     tanggal: ujian.tanggal,
     jam_mulai: ujian.jamMulai,
-    durasi: ujian.durasiMinutes || 90,
+    durasi: ujian.durasiMinutes ?? 90,
     status: ujian.status || 'aktif',
-    jumlah_diagnostik: ujian.jumlahDiagnostik || 6,
-    jumlah_tpu: ujian.jumlahTpu || 8,
-    jumlah_diniyyah: ujian.jumlahDiniyyah || 6,
-    batas_kelulusan: ujian.batasKelulusan || 70,
+    jumlah_diagnostik: ujian.jumlahDiagnostik ?? 6,
+    jumlah_tpu: ujian.jumlahTpu ?? 8,
+    jumlah_diniyyah: ujian.jumlahDiniyyah ?? 6,
+    batas_kelulusan: passingGrade,
     aktif: true,
   };
 
@@ -441,14 +571,16 @@ export async function createUjianSupabase(ujian: Omit<CbtUjian, 'id'> & { id?: s
     console.warn('Supabase create ujian failed:', err?.message);
   }
 
-  const created: CbtUjian = { ...ujian, id };
+  const created: CbtUjian = { ...ujian, id, batasKelulusan: passingGrade };
   const local = getCbtUjian().filter(u => u.id !== id);
   local.unshift(created);
   saveCbtUjian(local);
+  await syncHasilKelulusanByUjianSupabase(id, passingGrade);
   return created;
 }
 
 export async function updateUjianSupabase(ujian: CbtUjian): Promise<CbtUjian> {
+  const passingGrade = parsePassingGradeValue(ujian.batasKelulusan, 70);
   const payload = {
     nama_ujian: ujian.namaUjian,
     gelombang: ujian.gelombang,
@@ -459,7 +591,7 @@ export async function updateUjianSupabase(ujian: CbtUjian): Promise<CbtUjian> {
     jumlah_diagnostik: ujian.jumlahDiagnostik,
     jumlah_tpu: ujian.jumlahTpu,
     jumlah_diniyyah: ujian.jumlahDiniyyah,
-    batas_kelulusan: ujian.batasKelulusan,
+    batas_kelulusan: passingGrade,
   };
 
   try {
@@ -469,15 +601,17 @@ export async function updateUjianSupabase(ujian: CbtUjian): Promise<CbtUjian> {
     console.warn('Supabase update ujian failed:', err?.message);
   }
 
+  const updatedUjian: CbtUjian = { ...ujian, batasKelulusan: passingGrade };
   const local = getCbtUjian();
   const index = local.findIndex(u => u.id === ujian.id);
   if (index >= 0) {
-    local[index] = ujian;
+    local[index] = updatedUjian;
   } else {
-    local.unshift(ujian);
+    local.unshift(updatedUjian);
   }
   saveCbtUjian(local);
-  return ujian;
+  await syncHasilKelulusanByUjianSupabase(ujian.id, passingGrade);
+  return updatedUjian;
 }
 
 export async function deleteUjianSupabase(id: string): Promise<boolean> {
@@ -580,9 +714,31 @@ export async function saveJawabanPesertaSupabase(params: {
       .upsert(payload, { onConflict: 'ujian_id,peserta_id,soal_id' });
 
     if (error) {
-      console.warn('saveJawabanPesertaSupabase warning:', error.message);
+      console.warn('saveJawabanPesertaSupabase upsert fallback:', error.message);
+      const { data: existingRow } = await supabase
+        .from('jawaban_peserta')
+        .select('id')
+        .eq('ujian_id', validUjianId)
+        .eq('peserta_id', pesertaId)
+        .eq('soal_id', validSoalId)
+        .maybeSingle();
+
+      if (existingRow?.id) {
+        const { error: updErr } = await supabase
+          .from('jawaban_peserta')
+          .update({
+            jawaban_dipilih: letterJawaban,
+            is_ragu: Boolean(isRaguRagu),
+            updated_at: payload.updated_at,
+          })
+          .eq('id', existingRow.id);
+        return !updErr;
+      } else {
+        const { error: insErr } = await supabase.from('jawaban_peserta').insert(payload);
+        return !insErr;
+      }
     }
-    return !error;
+    return true;
   } catch (err: any) {
     console.warn('saveJawabanPesertaSupabase error:', err?.message);
     return false;
@@ -605,7 +761,14 @@ export async function saveAllJawabanPesertaSupabase(params: {
 
   const validUjianId = await getValidDatabaseUjianId(ujianId);
 
-  const rows = [];
+  const rows: Array<{
+    ujian_id: string;
+    peserta_id: string;
+    soal_id: string;
+    jawaban_dipilih: string | null;
+    is_ragu: boolean;
+    updated_at: string;
+  }> = [];
   for (const [soalId, ansVal] of Object.entries(answers)) {
     let letter: string | null = null;
     if (typeof ansVal === 'number') {
@@ -641,8 +804,35 @@ export async function saveAllJawabanPesertaSupabase(params: {
       .upsert(rows, { onConflict: 'ujian_id,peserta_id,soal_id' });
 
     if (error) {
-      console.warn('saveAllJawabanPesertaSupabase warning:', error.message);
-      return { count: 0, error: new Error(error.message) };
+      console.warn('saveAllJawabanPesertaSupabase upsert fallback:', error.message);
+      const { data: existingRows } = await supabase
+        .from('jawaban_peserta')
+        .select('id, soal_id')
+        .eq('ujian_id', validUjianId)
+        .eq('peserta_id', pesertaId);
+
+      const existingMap = new Map<string, string>();
+      (existingRows || []).forEach((r: any) => existingMap.set(r.soal_id, r.id));
+
+      const toInsert: typeof rows = [];
+      for (const r of rows) {
+        const existingId = existingMap.get(r.soal_id);
+        if (existingId) {
+          await supabase
+            .from('jawaban_peserta')
+            .update({ jawaban_dipilih: r.jawaban_dipilih, updated_at: r.updated_at })
+            .eq('id', existingId);
+        } else {
+          toInsert.push(r);
+        }
+      }
+      if (toInsert.length > 0) {
+        const { error: insErr } = await supabase.from('jawaban_peserta').insert(toInsert);
+        if (insErr) {
+          return { count: 0, error: new Error(insErr.message) };
+        }
+      }
+      return { count: rows.length, error: null };
     }
     return { count: rows.length, error: null };
   } catch (err: any) {
@@ -705,7 +895,15 @@ export async function fetchJawabanPesertaSupabase(
 // 5. HASIL UJIAN SERVICE (SUPABASE)
 // ==========================================
 export async function saveHasilUjianSupabase(hasil: CbtHasilUjian): Promise<boolean> {
+  removeDeletedHasilId(hasil.id);
+  removeDeletedHasilId(hasil.pesertaId);
+
   const validUjianId = await getValidDatabaseUjianId(hasil.ujianId);
+  const ujianList = await fetchUjianSupabase();
+  const passingGrade = resolvePassingGrade(ujianList, validUjianId);
+  const computedStatusKelulusan: 'LULUS' | 'BELUM LULUS' =
+    Number(hasil.nilaiTotal || 0) >= passingGrade ? 'LULUS' : 'BELUM LULUS';
+  const nowIso = new Date().toISOString();
   const payload = {
     ujian_id: validUjianId,
     peserta_id: hasil.pesertaId,
@@ -713,8 +911,8 @@ export async function saveHasilUjianSupabase(hasil: CbtHasilUjian): Promise<bool
     nilai_tpu: hasil.nilaiTpu,
     nilai_diniyyah: hasil.nilaiDiniyyah,
     nilai_akhir: hasil.nilaiTotal,
-    status_kelulusan: hasil.statusKelulusan,
-    waktu_selesai: new Date().toISOString(),
+    status_kelulusan: computedStatusKelulusan,
+    waktu_selesai: nowIso,
   };
 
   try {
@@ -723,7 +921,23 @@ export async function saveHasilUjianSupabase(hasil: CbtHasilUjian): Promise<bool
       .upsert(payload, { onConflict: 'ujian_id,peserta_id' });
 
     if (error) {
-      console.warn('saveHasilUjianSupabase notice:', error.message);
+      console.warn('saveHasilUjianSupabase upsert fallback:', error.message);
+      const { data: existingRow } = await supabase
+        .from('hasil_ujian')
+        .select('id')
+        .eq('peserta_id', hasil.pesertaId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (existingRow?.id) {
+        await supabase
+          .from('hasil_ujian')
+          .update(payload)
+          .eq('id', existingRow.id);
+      } else {
+        await supabase.from('hasil_ujian').insert(payload);
+      }
     }
   } catch (err: any) {
     console.warn('saveHasilUjianSupabase error:', err?.message);
@@ -731,10 +945,18 @@ export async function saveHasilUjianSupabase(hasil: CbtHasilUjian): Promise<bool
 
   // Also save to localStorage cache
   const existing = getCbtHasilUjian();
-  const updated = [hasil, ...existing.filter((h) => h.id !== hasil.id && h.pesertaId !== hasil.pesertaId)];
+  const updated = [
+    {
+      ...hasil,
+      ujianId: validUjianId,
+      statusKelulusan: computedStatusKelulusan,
+      tanggalUjian: hasil.tanggalUjian || nowIso,
+    },
+    ...existing.filter((h) => h.id !== hasil.id && h.pesertaId !== hasil.pesertaId),
+  ];
   saveCbtHasilUjian(updated);
 
-  // Sync scores to student table if exists
+  // Sync scores & submitted flags to student table
   try {
     await supabase
       .from('students')
@@ -744,11 +966,19 @@ export async function saveHasilUjianSupabase(hasil: CbtHasilUjian): Promise<bool
         religious_score: hasil.nilaiDiniyyah,
         final_score: hasil.nilaiTotal,
         status: 'test_completed',
-        updated_at: new Date().toISOString(),
+        test_submitted: true,
+        is_test_active: false,
+        test_notes: '[TEST_SUBMITTED:true]',
+        updated_at: nowIso,
       })
       .eq('id', hasil.pesertaId);
   } catch (err) {
     // Ignore student table sync failure
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('cbt_hasil_updated', { detail: { pesertaId: hasil.pesertaId } }));
+    window.dispatchEvent(new CustomEvent('spmb_student_updated', { detail: { studentId: hasil.pesertaId } }));
   }
 
   return true;
@@ -761,31 +991,54 @@ export async function fetchHasilUjianSupabase(pesertaId?: string): Promise<CbtHa
       query = query.eq('peserta_id', pesertaId);
     }
 
-    const { data, error } = await query;
+    const [{ data, error }, ujianList] = await Promise.all([
+      query,
+      fetchUjianSupabase(),
+    ]);
     if (error || !data) {
-      const local = getCbtHasilUjian();
+      const local = getCbtHasilUjian().map((h) => {
+        const pg = resolvePassingGrade(ujianList, h.ujianId);
+        return {
+          ...h,
+          statusKelulusan: (h.nilaiTotal >= pg ? 'LULUS' : 'BELUM LULUS') as 'LULUS' | 'BELUM LULUS',
+        };
+      });
       return pesertaId ? local.filter((h) => h.pesertaId === pesertaId) : local;
     }
 
-    const result: CbtHasilUjian[] = data.map((item) => ({
-      id: item.id,
-      ujianId: item.ujian_id,
-      pesertaId: item.peserta_id,
-      registrationNumber: item.no_pendaftaran || item.registration_number || '',
-      namaPeserta: item.nama_peserta,
-      nilaiDiagnostik: Number(item.nilai_diagnostik || 0),
-      nilaiTpu: Number(item.nilai_tpu || 0),
-      nilaiDiniyyah: Number(item.nilai_diniyyah || 0),
-      nilaiTotal: Number(item.nilai_akhir ?? item.nilai_total ?? 0),
-      statusKelulusan: item.status_kelulusan === 'LULUS' ? 'LULUS' : 'BELUM LULUS',
-      tanggalUjian: item.tanggal_ujian || new Date().toISOString().split('T')[0],
-    }));
+    const result: CbtHasilUjian[] = data.map((item) => {
+      const score = Number(item.nilai_akhir ?? item.nilai_total ?? 0);
+      const pg = resolvePassingGrade(ujianList, item.ujian_id);
+      return {
+        id: item.id,
+        ujianId: item.ujian_id,
+        pesertaId: item.peserta_id,
+        registrationNumber: item.no_pendaftaran || item.registration_number || '',
+        namaPeserta: item.nama_peserta,
+        nilaiDiagnostik: Number(item.nilai_diagnostik || 0),
+        nilaiTpu: Number(item.nilai_tpu || 0),
+        nilaiDiniyyah: Number(item.nilai_diniyyah || 0),
+        nilaiTotal: score,
+        statusKelulusan: score >= pg ? 'LULUS' : 'BELUM LULUS',
+        tanggalUjian: item.waktu_selesai || item.tanggal_ujian || item.created_at || new Date().toISOString().split('T')[0],
+      };
+    });
 
-    saveCbtHasilUjian(result);
+    if (!pesertaId) {
+      saveCbtHasilUjian(result);
+    }
     return result;
   } catch (err) {
     console.warn('fetchHasilUjianSupabase error:', err);
-    return getCbtHasilUjian();
+    const ujianList = getCbtUjian();
+    const local = getCbtHasilUjian().map((h) => {
+      const pg = resolvePassingGrade(ujianList, h.ujianId);
+      return {
+        ...h,
+        statusKelulusan: (h.nilaiTotal >= pg ? 'LULUS' : 'BELUM LULUS') as 'LULUS' | 'BELUM LULUS',
+      };
+    });
+    return pesertaId ? local.filter((h) => h.pesertaId === pesertaId) : local;
   }
 }
 
@@ -926,11 +1179,14 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
   try {
     const deletedIds = new Set(getDeletedHasilIds());
 
-    // 1. Ambil data hasil ujian dari Supabase tabel hasil_ujian
-    const { data: dbHasil, error: hasilErr } = await supabase
-      .from('hasil_ujian')
-      .select('*')
-      .order('created_at', { ascending: false });
+    // 1. Ambil data hasil ujian & daftar ujian (untuk acuan passing grade) dari Supabase
+    const [{ data: dbHasil, error: hasilErr }, ujianList] = await Promise.all([
+      supabase
+        .from('hasil_ujian')
+        .select('*')
+        .order('created_at', { ascending: false }),
+      fetchUjianSupabase(),
+    ]);
 
     // 2. Siapkan data students jika passedStudents tidak lengkap
     let studentList = passedStudents || [];
@@ -978,9 +1234,13 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
         const std = studentMap.get(pId);
         const score = Number(item.nilai_akhir ?? item.nilai_total ?? 0);
         const existing = resultsMap.get(pId);
+        const itemDateStr = item.waktu_selesai || item.created_at || '';
+        const itemTime = itemDateStr ? new Date(itemDateStr).getTime() : 0;
+        const existingTime = existing?.tanggalUjian ? new Date(existing.tanggalUjian).getTime() : 0;
 
-        // Pertahankan entri terbaik/terbaru
-        if (!existing || score > existing.nilaiTotal) {
+        // Pertahankan entri terbaru (atau nilai tertinggi jika waktu sama)
+        if (!existing || itemTime > existingTime || (itemTime === existingTime && score > existing.nilaiTotal)) {
+          const itemPassingGrade = resolvePassingGrade(ujianList, item.ujian_id);
           resultsMap.set(pId, {
             id: item.id,
             ujianId: item.ujian_id,
@@ -991,14 +1251,15 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
             nilaiTpu: Number(item.nilai_tpu || 0),
             nilaiDiniyyah: Number(item.nilai_diniyyah || 0),
             nilaiTotal: score,
-            statusKelulusan: item.status_kelulusan === 'LULUS' || score >= 70 ? 'LULUS' : 'BELUM LULUS',
-            tanggalUjian: item.waktu_selesai || item.created_at || new Date().toISOString(),
+            statusKelulusan: score >= itemPassingGrade ? 'LULUS' : 'BELUM LULUS',
+            tanggalUjian: itemDateStr || new Date().toISOString(),
           });
         }
       });
     }
 
     // B. Masukkan dari tabel students HANYA untuk calon murid yang BENAR-BENAR telah mengerjakan & mensubmit ujian CBT
+    const defaultUjianId = await getValidDatabaseUjianId();
     studentList.forEach((s) => {
       const pId = s.id;
       if (deletedIds.has(pId) || deletedIds.has(`std_res_${pId}`)) return;
@@ -1006,7 +1267,7 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
 
       // Siswa HARUS benar-benar telah submit ujian CBT (bukan hanya status registrasi/kelas)
       const hasReallySubmitted = Boolean(s.testSubmitted) || s.status === 'test_completed';
-      const hasRealFinal = s.finalScore !== null && s.finalScore !== undefined && Number(s.finalScore) > 0;
+      const hasRealFinal = s.finalScore !== null && s.finalScore !== undefined && Number(s.finalScore) >= 0;
       const hasComponentScores =
         (s.diagnosticScore !== null && s.diagnosticScore !== undefined && Number(s.diagnosticScore) > 0) ||
         (s.generalScore !== null && s.generalScore !== undefined && Number(s.generalScore) > 0) ||
@@ -1019,19 +1280,19 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
 
       const existing = resultsMap.get(pId);
       if (!existing) {
-        const finalScoreVal = hasRealFinal
-          ? Number(s.finalScore)
-          : Math.round(
-              (Number(s.diagnosticScore || 0) * 0.3) +
-              (Number(s.generalScore || 0) * 0.4) +
-              (Number(s.religiousScore || 0) * 0.3)
-            );
+        const finalScoreVal =
+          s.finalScore !== null && s.finalScore !== undefined
+            ? Number(s.finalScore)
+            : Math.round(
+                (Number(s.diagnosticScore || 0) * 0.3) +
+                (Number(s.generalScore || 0) * 0.4) +
+                (Number(s.religiousScore || 0) * 0.3)
+              );
 
-        if (finalScoreVal <= 0) return;
-
+        const defaultPassingGrade = resolvePassingGrade(ujianList, defaultUjianId);
         resultsMap.set(pId, {
           id: `std_res_${pId}`,
-          ujianId: '7c690ee0-7321-4604-a05d-ea664019bcfc',
+          ujianId: defaultUjianId,
           pesertaId: pId,
           registrationNumber: s.registrationNumber || '',
           namaPeserta: s.fullName || `Peserta ${pId.slice(-4)}`,
@@ -1039,7 +1300,7 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
           nilaiTpu: Number(s.generalScore || 0),
           nilaiDiniyyah: Number(s.religiousScore || 0),
           nilaiTotal: finalScoreVal,
-          statusKelulusan: finalScoreVal >= 70 ? 'LULUS' : 'BELUM LULUS',
+          statusKelulusan: finalScoreVal >= defaultPassingGrade ? 'LULUS' : 'BELUM LULUS',
           tanggalUjian: s.updatedAt || new Date().toISOString(),
         });
       }
@@ -1056,7 +1317,11 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
         !l.pesertaId?.startsWith('peserta_cbt_') &&
         !l.pesertaId?.startsWith('dummy_')
       ) {
-        resultsMap.set(l.pesertaId, l);
+        const localPg = resolvePassingGrade(ujianList, l.ujianId);
+        resultsMap.set(l.pesertaId, {
+          ...l,
+          statusKelulusan: l.nilaiTotal >= localPg ? 'LULUS' : 'BELUM LULUS',
+        });
       }
     });
 
@@ -1084,26 +1349,29 @@ export async function fetchCbtDashboardStatsSupabase(students: StudentData[]): P
   totalSoal: number;
   totalUjian: number;
   sedangUjianCount: number;
+  passingGrade: number;
   hasilList: CbtHasilUjian[];
 }> {
   try {
-    const [hasilList, soalRes, ujianRes, activeStudentsRes] = await Promise.all([
+    const [hasilList, soalRes, ujianList, activeStudentsRes] = await Promise.all([
       fetchMergedCbtResults(students),
       supabase.from('soal').select('id', { count: 'exact', head: true }),
-      supabase.from('ujian').select('id', { count: 'exact', head: true }),
+      fetchUjianSupabase(),
       supabase.from('students').select('id').eq('is_test_active', true),
     ]);
 
     const totalPeserta = students.length > 0 ? students.length : 87;
     const totalSoal = soalRes.count ?? getCbtSoal().length ?? 30;
-    const totalUjian = ujianRes.count ?? getCbtUjian().length ?? 3;
+    const totalUjian = ujianList.length;
     const sedangUjianCount = activeStudentsRes.data?.length ?? students.filter((s) => s.isTestActive).length;
+    const passingGrade = resolvePassingGrade(ujianList);
 
     return {
       totalPeserta,
       totalSoal,
       totalUjian,
       sedangUjianCount,
+      passingGrade,
       hasilList,
     };
   } catch (err) {
@@ -1114,8 +1382,254 @@ export async function fetchCbtDashboardStatsSupabase(students: StudentData[]): P
       totalSoal: getCbtSoal().length,
       totalUjian: getCbtUjian().length,
       sedangUjianCount: students.filter((s) => s.isTestActive).length,
+      passingGrade: resolvePassingGrade(getCbtUjian()),
       hasilList: localHasil,
     };
+  }
+}
+
+// ==========================================
+// 8. STATISTIK JAWABAN BENAR / SALAH & DETAIL REVIEW JAWABAN PESERTA
+// ==========================================
+
+/**
+ * Mengambil ringkasan jumlah jawaban BENAR dan SALAH untuk seluruh peserta (paginated > 1000 rows).
+ */
+export async function fetchAllAnswerStatsSupabase(): Promise<Record<string, CbtAnswerStats>> {
+  const statsMap: Record<string, CbtAnswerStats> = {};
+  try {
+    const { data: soalRows, error: soalErr } = await supabase
+      .from('soal')
+      .select('id, jawaban_benar, aktif');
+
+    if (soalErr || !soalRows) return statsMap;
+
+    const soalKeyMap = new Map<string, string>();
+    let activeSoalCount = 0;
+    soalRows.forEach((s: any) => {
+      soalKeyMap.set(s.id, String(s.jawaban_benar || 'A').trim().toUpperCase());
+      if (s.aktif !== false) activeSoalCount++;
+    });
+    const totalSoalRef = activeSoalCount > 0 ? activeSoalCount : soalRows.length;
+
+    // Paginate jawaban_peserta because Supabase PostgREST defaults to 1,000 rows per query
+    const allJawaban: any[] = [];
+    const pageSize = 1000;
+    let from = 0;
+    while (true) {
+      const { data: pageData, error: pageErr } = await supabase
+        .from('jawaban_peserta')
+        .select('peserta_id, soal_id, jawaban_dipilih, updated_at, created_at')
+        .order('updated_at', { ascending: false })
+        .range(from, from + pageSize - 1);
+
+      if (pageErr || !pageData || pageData.length === 0) break;
+      allJawaban.push(...pageData);
+      if (pageData.length < pageSize) break;
+      from += pageSize;
+    }
+
+    // Deduplicate per (peserta_id, soal_id) keeping the latest answer
+    const seenByStudent = new Map<string, Map<string, string | null>>();
+    allJawaban.forEach((row: any) => {
+      if (!row.peserta_id || !row.soal_id) return;
+      if (!seenByStudent.has(row.peserta_id)) {
+        seenByStudent.set(row.peserta_id, new Map());
+      }
+      const studentAnswers = seenByStudent.get(row.peserta_id)!;
+      if (!studentAnswers.has(row.soal_id)) {
+        const chosen = row.jawaban_dipilih ? String(row.jawaban_dipilih).trim().toUpperCase() : null;
+        studentAnswers.set(row.soal_id, chosen);
+      }
+    });
+
+    seenByStudent.forEach((ansMap, pesertaId) => {
+      let jumlahBenar = 0;
+      let jumlahSalah = 0;
+      let totalDijawab = 0;
+
+      ansMap.forEach((chosen, soalId) => {
+        const correctKey = soalKeyMap.get(soalId);
+        if (!correctKey || !chosen) return;
+        totalDijawab++;
+        if (chosen === correctKey) {
+          jumlahBenar++;
+        } else {
+          jumlahSalah++;
+        }
+      });
+
+      const totalSoal = Math.max(totalSoalRef, ansMap.size);
+      statsMap[pesertaId] = {
+        pesertaId,
+        totalSoal,
+        totalDijawab,
+        jumlahBenar,
+        jumlahSalah,
+        belumDijawab: Math.max(0, totalSoal - totalDijawab),
+      };
+    });
+
+    return statsMap;
+  } catch (err) {
+    console.warn('fetchAllAnswerStatsSupabase error:', err);
+    return statsMap;
+  }
+}
+
+/**
+ * Mengambil rincian jawaban per soal (Pilihan peserta vs Kunci Jawaban) untuk 1 peserta.
+ */
+export async function fetchStudentAnswerReviewSupabase(
+  pesertaId: string,
+  ujianId?: string
+): Promise<{ stats: CbtAnswerStats; items: CbtAnswerDetailItem[] }> {
+  const emptyStats: CbtAnswerStats = {
+    pesertaId,
+    totalSoal: 0,
+    totalDijawab: 0,
+    jumlahBenar: 0,
+    jumlahSalah: 0,
+    belumDijawab: 0,
+  };
+
+  if (!pesertaId) return { stats: emptyStats, items: [] };
+
+  try {
+    const [soalRes, jawabanRes] = await Promise.all([
+      supabase
+        .from('soal')
+        .select('id, kategori_kode, pertanyaan, pilihan_a, pilihan_b, pilihan_c, pilihan_d, jawaban_benar, bobot, aktif, created_at')
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('jawaban_peserta')
+        .select('ujian_id, soal_id, jawaban_dipilih, updated_at, created_at')
+        .eq('peserta_id', pesertaId)
+        .order('updated_at', { ascending: false }),
+    ]);
+
+    const soalRows = soalRes.data || [];
+    const jawabanRows = jawabanRes.data || [];
+
+    // Deduplicate jawaban per soal_id (prioritaskan yang cocok dengan ujianId, lalu terbaru)
+    const chosenMap = new Map<string, string>();
+    const sortedJawaban = [...jawabanRows].sort((a: any, b: any) => {
+      if (ujianId) {
+        const aMatch = a.ujian_id === ujianId ? 1 : 0;
+        const bMatch = b.ujian_id === ujianId ? 1 : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+      }
+      const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
+      const bTime = new Date(b.updated_at || b.created_at || 0).getTime();
+      return bTime - aTime;
+    });
+
+    sortedJawaban.forEach((row: any) => {
+      if (row.soal_id && row.jawaban_dipilih && !chosenMap.has(row.soal_id)) {
+        chosenMap.set(row.soal_id, String(row.jawaban_dipilih).trim().toUpperCase());
+      }
+    });
+
+    // Graceful fallback to students.test_answers if jawaban_peserta has no rows
+    if (chosenMap.size === 0) {
+      const { data: stdRow } = await supabase
+        .from('students')
+        .select('test_answers')
+        .eq('id', pesertaId)
+        .maybeSingle();
+
+      if (stdRow?.test_answers && typeof stdRow.test_answers === 'object') {
+        Object.entries(stdRow.test_answers).forEach(([k, v]) => {
+          if (k.startsWith('_')) return;
+          if (typeof v === 'number' && INDEX_TO_LETTER[v]) {
+            chosenMap.set(k, INDEX_TO_LETTER[v]);
+          } else if (typeof v === 'string' && LETTER_TO_INDEX[v.toUpperCase()] !== undefined) {
+            chosenMap.set(k, v.toUpperCase());
+          }
+        });
+      }
+    }
+
+    // Filter soal: tampilkan semua soal aktif atau soal yang pernah dijawab peserta
+    const relevantSoal = soalRows.filter(
+      (s: any) => s.aktif !== false || chosenMap.has(s.id)
+    );
+
+    const categoryOrder: Record<string, number> = {
+      diagnostik: 1,
+      pengetahuan_umum: 2,
+      diniyyah: 3,
+    };
+
+    const orderedSoal = [...relevantSoal].sort((a: any, b: any) => {
+      const ca = categoryOrder[a.kategori_kode] || 99;
+      const cb = categoryOrder[b.kategori_kode] || 99;
+      if (ca !== cb) return ca - cb;
+      return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+    });
+
+    const getOptionText = (s: any, letter: string | null): string | null => {
+      if (!letter) return null;
+      if (letter === 'A') return s.pilihan_a || '';
+      if (letter === 'B') return s.pilihan_b || '';
+      if (letter === 'C') return s.pilihan_c || '';
+      if (letter === 'D') return s.pilihan_d || '';
+      return null;
+    };
+
+    let jumlahBenar = 0;
+    let jumlahSalah = 0;
+    let totalDijawab = 0;
+
+    const items: CbtAnswerDetailItem[] = orderedSoal.map((s: any, idx: number) => {
+      const rawKey = String(s.jawaban_benar || 'A').trim().toUpperCase();
+      const kunciJawaban = (['A', 'B', 'C', 'D'].includes(rawKey) ? rawKey : 'A') as 'A' | 'B' | 'C' | 'D';
+      const jawabanPeserta = chosenMap.get(s.id) || null;
+
+      let status: 'benar' | 'salah' | 'kosong' = 'kosong';
+      if (jawabanPeserta) {
+        totalDijawab++;
+        if (jawabanPeserta === kunciJawaban) {
+          status = 'benar';
+          jumlahBenar++;
+        } else {
+          status = 'salah';
+          jumlahSalah++;
+        }
+      }
+
+      return {
+        soalId: s.id,
+        nomor: idx + 1,
+        kategoriKode: s.kategori_kode || 'umum',
+        pertanyaan: s.pertanyaan || '',
+        pilihanA: s.pilihan_a || '',
+        pilihanB: s.pilihan_b || '',
+        pilihanC: s.pilihan_c || '',
+        pilihanD: s.pilihan_d || '',
+        kunciJawaban,
+        kunciText: getOptionText(s, kunciJawaban) || '',
+        jawabanPeserta,
+        jawabanPesertaText: getOptionText(s, jawabanPeserta),
+        status,
+        bobot: Number(s.bobot || 10),
+      };
+    });
+
+    return {
+      stats: {
+        pesertaId,
+        totalSoal: items.length,
+        totalDijawab,
+        jumlahBenar,
+        jumlahSalah,
+        belumDijawab: Math.max(0, items.length - totalDijawab),
+      },
+      items,
+    };
+  } catch (err) {
+    console.warn('fetchStudentAnswerReviewSupabase error:', err);
+    return { stats: emptyStats, items: [] };
   }
 }
 

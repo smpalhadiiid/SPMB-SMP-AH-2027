@@ -334,10 +334,26 @@ export async function fetchStudentsFromSupabase(): Promise<StudentData[] | null>
       credsMap = await fetchStudentCredentialsFromSupabase();
     } catch {}
 
-    // Query hasil_ujian to ensure exam scores inputted in Supabase are reflected in student data
+    // Query hasil_ujian & ujian passing grade to ensure exam scores & status match inputted passing grade
     const hasilMap = new Map<string, any>();
+    const ujianPassingMap = new Map<string, number>();
+    let defaultPassingGrade = 70;
     try {
-      const { data: hasilData } = await supabase.from('hasil_ujian').select('*');
+      const [{ data: hasilData }, { data: ujianRows }] = await Promise.all([
+        supabase.from('hasil_ujian').select('*'),
+        supabase.from('ujian').select('id, status, batas_kelulusan, created_at').order('created_at', { ascending: false }),
+      ]);
+      if (Array.isArray(ujianRows) && ujianRows.length > 0) {
+        ujianRows.forEach((u: any) => {
+          if (u.batas_kelulusan !== null && u.batas_kelulusan !== undefined) {
+            ujianPassingMap.set(u.id, Number(u.batas_kelulusan));
+          }
+        });
+        const activeUjian = ujianRows.find((u: any) => u.status === 'aktif') || ujianRows[0];
+        if (activeUjian && activeUjian.batas_kelulusan !== null && activeUjian.batas_kelulusan !== undefined) {
+          defaultPassingGrade = Number(activeUjian.batas_kelulusan);
+        }
+      }
       if (hasilData && hasilData.length > 0) {
         hasilData.forEach(h => {
           if (h.peserta_id) hasilMap.set(h.peserta_id, h);
@@ -391,8 +407,14 @@ export async function fetchStudentsFromSupabase(): Promise<StudentData[] | null>
         : (hu ? Number(hu.nilai_akhir ?? hu.nilai_total ?? 0) : undefined);
 
       let studentStatus = row.status || 'draft';
-      if (hu && hu.status_kelulusan === 'LULUS' && (!studentStatus || studentStatus === 'draft' || studentStatus === 'form_verified' || studentStatus === 'scheduled_test' || studentStatus === 'test_completed')) {
-        studentStatus = 'passed';
+      if (hu) {
+        const pg = hu.ujian_id && ujianPassingMap.has(hu.ujian_id) ? ujianPassingMap.get(hu.ujian_id)! : defaultPassingGrade;
+        const isPassByGrade = finScore !== undefined ? finScore >= pg : hu.status_kelulusan === 'LULUS';
+        if (isPassByGrade && (!studentStatus || studentStatus === 'draft' || studentStatus === 'form_verified' || studentStatus === 'scheduled_test' || studentStatus === 'test_completed' || studentStatus === 'failed')) {
+          studentStatus = 'passed';
+        } else if (!isPassByGrade && (!studentStatus || studentStatus === 'draft' || studentStatus === 'scheduled_test' || studentStatus === 'test_completed')) {
+          studentStatus = 'failed';
+        }
       }
 
       // Kredensial akun resmi yang dibuat calon murid saat pendaftaran pertama kali
@@ -481,7 +503,7 @@ export async function fetchStudentsFromSupabase(): Promise<StudentData[] | null>
         kipUrl: row.kip_url,
         certificateUrl: row.certificate_url,
         isTestActive: Boolean(row.is_test_active || (row.test_notes && row.test_notes.includes('[IS_TEST_ACTIVE:true]')) || row.status === 'scheduled_test'),
-        testSubmitted: Boolean(row.test_submitted || (row.test_notes && row.test_notes.includes('[TEST_SUBMITTED:true]')) || row.status === 'test_completed' || finScore !== undefined),
+        testSubmitted: Boolean(row.test_submitted || (row.test_notes && row.test_notes.includes('[TEST_SUBMITTED:true]')) || row.status === 'test_completed' || Boolean(hu) || (finScore !== undefined && Number(finScore) > 0)),
         testAnswers: typeof row.test_answers === 'object' && row.test_answers ? row.test_answers : {},
         testScheduleDate: row.test_schedule_date,
         testLocation: row.test_location,

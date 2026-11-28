@@ -7,7 +7,11 @@ import {
   saveHasilUjianSupabase,
   fetchHasilUjianSupabase,
   getValidDatabaseUjianId,
+  fetchStudentAnswerReviewSupabase,
+  resolvePassingGrade,
+  CbtAnswerStats,
 } from '../services/cbtSupabaseService';
+import { CbtAnswerReviewModal } from './cbt/CbtAnswerReviewModal';
 import {
   sendCbtHeartbeatSupabase,
   recordCbtActivityLogSupabase,
@@ -39,7 +43,7 @@ import {
   School, HelpCircle, Check, ArrowRight, ShieldCheck, Sparkles, Image as ImageIcon,
   ChevronRight, RefreshCw, Send, Lock, Play, Timer, FileQuestion, BarChart,
   ChevronLeft, Flag, SendHorizontal, X, AlertTriangle, Eye, ZoomIn, ZoomOut, RotateCw, Save,
-  Star, ThumbsUp, Info
+  Star, ThumbsUp, Info, XCircle
 } from 'lucide-react';
 import {
   validateProofFile,
@@ -105,6 +109,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           testDate: u.tanggal,
           testTime: u.jamMulai ? `${u.jamMulai} WIB` : '08:00 - 11:30 WIB',
           durationMinutes: u.durasiMinutes || 90,
+          passingGrade: u.batasKelulusan,
           location: 'Portal Ujian Online SPMB / Lab Komputer SMP Al-Hadiid',
           notes: 'Harap mempersiapkan perangkat & koneksi internet yang stabil.',
           isOnlineActive: u.status === 'aktif',
@@ -113,6 +118,61 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const activeOnlineSchedule = schedulesList.find((s) => s.isOnlineActive === true);
   const hasActiveOnlineSchedule = schedulesList.some((s) => s.isOnlineActive === true) || studentData.isTestActive === true;
+
+  // Hasil Ujian CBT peserta langsung dari Supabase hasil_ujian
+  const { data: studentHasilList = [], refetch: refetchStudentHasil } = useQuery({
+    queryKey: ['cbt_hasil_student', studentData?.id],
+    queryFn: () => (studentData?.id ? fetchHasilUjianSupabase(studentData.id) : Promise.resolve([])),
+    enabled: Boolean(studentData?.id),
+  });
+
+  const matchingStudentHasil = studentHasilList.find((h) => h.pesertaId === studentData?.id);
+  const activePassingGrade =
+    matchingStudentHasil?.ujianId
+      ? resolvePassingGrade(supabaseUjianList, matchingStudentHasil.ujianId)
+      : (activeOnlineSchedule?.passingGrade ?? resolvePassingGrade(supabaseUjianList, activeOnlineSchedule?.id));
+  const hasRealCbtHasil = Boolean(matchingStudentHasil);
+  const hasRealCbtScore =
+    (studentData.finalScore !== undefined && studentData.finalScore !== null && Number(studentData.finalScore) > 0) ||
+    (studentData.diagnosticScore !== undefined && studentData.diagnosticScore !== null && Number(studentData.diagnosticScore) > 0) ||
+    (studentData.generalScore !== undefined && studentData.generalScore !== null && Number(studentData.generalScore) > 0) ||
+    (studentData.religiousScore !== undefined && studentData.religiousScore !== null && Number(studentData.religiousScore) > 0);
+
+  // Calon murid dianggap sudah selesai mengerjakan CBT HANYA jika ada bukti ujian CBT selesai,
+  // bukan sekadar status administrasi (mis. 'passed' tanpa hasil/skor tes).
+  const hasCompletedCbtExam = Boolean(
+    hasRealCbtHasil ||
+    studentData.status === 'test_completed' ||
+    (studentData.testSubmitted && !(studentData.isTestActive === true && !hasRealCbtScore && !hasRealCbtHasil)) ||
+    hasRealCbtScore
+  );
+
+  const [studentAnswerStats, setStudentAnswerStats] = useState<CbtAnswerStats | null>(null);
+  const [showAnswerReviewModal, setShowAnswerReviewModal] = useState(false);
+
+  useEffect(() => {
+    const handleHasilUpdated = () => {
+      refetchStudentHasil();
+    };
+    window.addEventListener('cbt_hasil_updated', handleHasilUpdated);
+    return () => window.removeEventListener('cbt_hasil_updated', handleHasilUpdated);
+  }, [refetchStudentHasil]);
+
+  useEffect(() => {
+    if (!hasCompletedCbtExam || !studentData?.id) {
+      setStudentAnswerStats(null);
+      return;
+    }
+    let isMounted = true;
+    fetchStudentAnswerReviewSupabase(studentData.id, matchingStudentHasil?.ujianId)
+      .then((res) => {
+        if (isMounted) setStudentAnswerStats(res.stats);
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [hasCompletedCbtExam, studentData?.id, studentData?.finalScore, matchingStudentHasil?.id]);
 
   // Local Form States
   const [fullName, setFullName] = useState(studentData?.fullName || currentUser?.name || '');
@@ -326,16 +386,29 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       if (!studentData?.id) return;
       try {
         const results = await fetchHasilUjianSupabase(studentData.id);
-        if (results && results.length > 0 && isMounted) {
-          const latest = results[0];
+        const ownResults = (results || []).filter((r) => r.pesertaId === studentData.id);
+        if (ownResults.length > 0 && isMounted) {
+          const latest = ownResults[0];
+          const isLulus = latest.statusKelulusan === 'LULUS';
+          const preservedStatus =
+            studentData.status === 're_registration_paid' ||
+            studentData.status === 're_registered' ||
+            studentData.status === 'class_assigned' ||
+            studentData.status === 'passed_reserved';
+
           const hasScoreDiff =
+            !studentData.testSubmitted ||
             studentData.finalScore !== latest.nilaiTotal ||
             studentData.diagnosticScore !== latest.nilaiDiagnostik ||
             studentData.generalScore !== latest.nilaiTpu ||
             studentData.religiousScore !== latest.nilaiDiniyyah;
 
-          if (hasScoreDiff) {
-            const isLulus = latest.statusKelulusan === 'LULUS';
+          const hasStatusDiff =
+            !preservedStatus &&
+            ((isLulus && (studentData.status === 'failed' || studentData.status === 'test_completed')) ||
+              (!isLulus && (studentData.status === 'passed' || studentData.status === 'test_completed')));
+
+          if (hasScoreDiff || hasStatusDiff) {
             const updated: StudentData = {
               ...studentData,
               diagnosticScore: latest.nilaiDiagnostik,
@@ -343,9 +416,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               religiousScore: latest.nilaiDiniyyah,
               finalScore: latest.nilaiTotal,
               testSubmitted: true,
+              isTestActive: false,
               status: isLulus
-                ? (studentData.status === 're_registration_paid' || studentData.status === 're_registered' || studentData.status === 'class_assigned' ? studentData.status : 'passed')
-                : 'failed',
+                ? (preservedStatus ? studentData.status : 'passed')
+                : (studentData.status === 'passed_reserved' ? studentData.status : 'failed'),
             };
             onUpdateStudentData(updated);
           }
@@ -355,7 +429,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       }
     }
     syncExamResultsFromSupabase();
-  }, [studentData?.id]);
+  }, [studentData?.id, supabaseUjianList]);
 
   // Real-time State & Lookup data pembayaran BAM yang telah diupload / diverifikasi oleh Admin
   const [allBamPayments, setAllBamPayments] = useState<any[]>(() => getStoredBamPayments());
@@ -872,21 +946,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const handleStartExam = async () => {
     // Kunci Akses Ujian (Hanya 1 Kali Kesempatan) Sesuai Permintaan Revisi
-    const isExamAlreadyTaken = Boolean(
-      studentData.testSubmitted ||
-      studentData.status === 'test_completed' ||
-      studentData.status === 'passed' ||
-      studentData.status === 'failed' ||
-      studentData.status === 'passed_reserved' ||
-      studentData.status === 're_registration_paid' ||
-      studentData.status === 're_registered' ||
-      studentData.status === 'class_assigned' ||
-      studentData.status === 'completed' ||
-      (studentData.finalScore !== undefined && studentData.finalScore !== null && Number(studentData.finalScore) > 0)
-    );
-
-    if (isExamAlreadyTaken) {
-      alert('🔒 AKSES UJIAN TERKUNCI (HANYA 1 KALI KESEMPATAN):\n\nSesuai ketentuan SPMB, calon murid hanya dapat login dan mengikuti tes CBT sebanyak 1 (satu) kali.\n\nJika Anda memerlukan ujian ulang atau remedial karena kendala teknis, silakan hubungi Panitia Admin SPMB untuk mereset sesi ujian Anda melalui Fitur Reset Ujian Admin.');
+    if (hasCompletedCbtExam) {
+      toast.error('Akses ujian terkunci karena Anda sudah menyelesaikan tes CBT. Hubungi Admin jika perlu ujian ulang.');
       return;
     }
 
@@ -1069,13 +1130,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     setShowSubmitModal(true);
   };
 
-  const calculateAndSaveScores = () => {
+  const calculateAndSaveScores = async () => {
     const diagQs = questionsList.filter(q => q.category === 'diagnostik');
     const tpuQs = questionsList.filter(q => q.category === 'pengetahuan_umum');
     const diniQs = questionsList.filter(q => q.category === 'diniyyah');
 
     const calcCategoryScore = (qs: ExamQuestion[]) => {
-      if (qs.length === 0) return 85;
+      if (qs.length === 0) return 0;
       let earned = 0;
       let totalPoints = 0;
       qs.forEach(q => {
@@ -1084,7 +1145,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           earned += q.points || 10;
         }
       });
-      return Math.round((earned / totalPoints) * 100);
+      return totalPoints > 0 ? Math.round((earned / totalPoints) * 100) : 0;
     };
 
     const diagnosticScore = calcCategoryScore(diagQs);
@@ -1095,8 +1156,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       (diagnosticScore * 0.3) + (generalScore * 0.4) + (religiousScore * 0.3)
     );
 
-    const validUjianId = activeUjianDatabaseId || '7c690ee0-7321-4604-a05d-ea664019bcfc';
-    const isPass = finalScore >= 70;
+    const validUjianId = await getValidDatabaseUjianId(activeUjianDatabaseId || activeOnlineSchedule?.id);
+    const latestUjianList = supabaseUjianList.length > 0 ? supabaseUjianList : await fetchUjianSupabase();
+    const passingGrade = resolvePassingGrade(latestUjianList, validUjianId);
+    const isPass = finalScore >= passingGrade;
 
     const updatedStudent: StudentData = {
       ...studentData,
@@ -1109,12 +1172,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       status: 'test_completed',
     };
 
-    onUpdateStudentData(updatedStudent);
     setIsTakingExam(false);
     setShowSubmitModal(false);
 
     // 1. JAWABAN UJIAN CALON MURID LANGSUNG MASUK KE DATABASE SUPABASE KE TABLE jawaban_peserta
-    saveAllJawabanPesertaSupabase({
+    await saveAllJawabanPesertaSupabase({
       ujianId: validUjianId,
       pesertaId: studentData.id,
       answers: examAnswers,
@@ -1125,7 +1187,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     }).catch(err => console.warn('saveAllJawabanPesertaSupabase error:', err));
 
     // 2. HASIL UJIAN CALON MURID LANGSUNG MASUK KE DATABASE SUPABASE KE TABLE hasil_ujian
-    saveHasilUjianSupabase({
+    await saveHasilUjianSupabase({
       id: `hasil_${validUjianId}_${studentData.id}`,
       ujianId: validUjianId,
       pesertaId: studentData.id,
@@ -1139,7 +1201,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       tanggalUjian: new Date().toISOString().split('T')[0],
     }).catch(err => console.warn('saveHasilUjianSupabase error:', err));
 
-    // 3. Data skor dan status ujian sudah otomatis tersimpan ke tabel public.students via onUpdateStudentData(updatedStudent)
+    // 3. Simpan skor dan status ujian ke tabel public.students via onUpdateStudentData
+    await Promise.resolve(onUpdateStudentData(updatedStudent)).catch(() => {});
+
+    // Refresh hasil & statistik benar/salah peserta
+    refetchStudentHasil();
+    fetchStudentAnswerReviewSupabase(studentData.id, validUjianId)
+      .then((res) => setStudentAnswerStats(res.stats))
+      .catch(() => {});
 
     // 4. Catat aktivitas selesai ujian
     recordCbtActivityLogSupabase({
@@ -1174,9 +1243,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       origin: { y: 0.5 }
     });
 
-    // 5. SETELAH CALON MURID SELESAI MENGERJAKAN UJIAN, TAMPILKAN FITUR DOWNLOAD HASIL UJIAN
+    // 6. Tampilkan modal sukses + rincian jawaban benar/salah & download hasil ujian
     setShowSuccessModal(true);
-    alert('Terimakasih anda telah mengirimkan jawaban, semoga lulus\n\nJawaban & hasil ujian telah berhasil tersimpan di database Supabase.\nSilakan gunakan tombol "Download Hasil Ujian (PDF)" untuk mengunduh bukti perolehan nilai Anda.');
+    toast.success('Terimakasih anda telah mengirimkan jawaban, semoga lulus');
   };
 
   // Handle File Upload to Base64
@@ -2149,8 +2218,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
             )}
 
-            {/* Quick Action: Download Hasil Ujian & Kelulusan jika tes selesai / lulus */}
-            {(studentData.status === 'test_completed' || studentData.status === 'passed' || studentData.status === 're_registered' || studentData.status === 'class_assigned' || studentData.finalScore !== undefined) && studentData.status !== 'failed' && (
+            {/* Quick Action: Download Hasil Ujian & Kelulusan jika tes selesai */}
+            {hasCompletedCbtExam && studentData.status !== 'failed' && (
               <div className="p-4 bg-emerald-50 rounded-xl border border-emerald-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="text-xs text-emerald-950">
                   <span className="font-bold flex items-center gap-1.5 text-emerald-800">
@@ -2158,16 +2227,26 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     <span>Langkah 8-9: Surat Hasil Tes & Keterangan Kelulusan Tersedia</span>
                   </span>
                   <p className="text-[11px] text-emerald-800 mt-0.5">
-                    Unduh surat resmi hasil perolehan skor ujian diagnostik dan keputusan seleksi panitia SPMB.
+                    Unduh surat resmi hasil perolehan skor ujian diagnostik dan lihat rincian jawaban benar &amp; salah Anda.
                   </p>
                 </div>
-                <button
-                  onClick={handleDownloadExamResult}
-                  className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs shrink-0 cursor-pointer flex items-center gap-2 shadow-sm"
-                >
-                  <Download className="w-4 h-4 text-amber-300" />
-                  <span>Download Hasil Ujian (PDF)</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowAnswerReviewModal(true)}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs cursor-pointer flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Eye className="w-4 h-4" />
+                    <span>Jawaban Benar &amp; Salah</span>
+                  </button>
+                  <button
+                    onClick={handleDownloadExamResult}
+                    className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs cursor-pointer flex items-center gap-2 shadow-sm"
+                  >
+                    <Download className="w-4 h-4 text-amber-300" />
+                    <span>Download Hasil Ujian (PDF)</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -3428,26 +3507,21 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
                 {/* Status Akses CBT: Sesuai Revisi Calon Murid Hanya Bisa Login 1 Kali */}
                 {(() => {
-                  const isExamAlreadyTaken = Boolean(
-                    studentData.testSubmitted ||
-                    studentData.status === 'test_completed' ||
-                    studentData.status === 'passed' ||
-                    studentData.status === 'failed' ||
-                    studentData.status === 'passed_reserved' ||
-                    studentData.status === 're_registration_paid' ||
-                    studentData.status === 're_registered' ||
-                    studentData.status === 'class_assigned' ||
-                    studentData.status === 'completed' ||
-                    (studentData.finalScore !== undefined && studentData.finalScore !== null && Number(studentData.finalScore) > 0)
-                  );
-
-                  if (isExamAlreadyTaken) {
+                  if (hasCompletedCbtExam) {
                     return (
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="px-4 py-2.5 bg-emerald-100 text-emerald-900 font-extrabold text-xs rounded-xl flex items-center gap-2 border border-emerald-300 shadow-2xs">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                           <span>Ujian Selesai (Akses 1 Kali Digunakan)</span>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAnswerReviewModal(true)}
+                          className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-1.5 transition-all cursor-pointer"
+                        >
+                          <Eye className="w-4 h-4" />
+                          <span>Detail Jawaban</span>
+                        </button>
                         <button
                           onClick={handleDownloadExamResult}
                           className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer"
@@ -3497,7 +3571,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
 
             {/* Banner Keterangan Akses 1 Kali CBT & Fitur Reset Admin */}
-            {(studentData.testSubmitted || studentData.status === 'test_completed' || studentData.status === 'passed' || studentData.status === 'failed' || (studentData.finalScore !== undefined && Number(studentData.finalScore) > 0)) && (
+            {hasCompletedCbtExam && (
               <div className="p-4 bg-slate-900 text-slate-300 rounded-2xl border border-slate-700 text-xs flex items-start gap-3 shadow-sm">
                 <span className="p-2 bg-amber-500/20 text-amber-300 rounded-xl text-base mt-0.5">🔒</span>
                 <div className="space-y-1">
@@ -3511,7 +3585,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
             )}
 
-            {!(studentData.isTestActive === true || hasActiveOnlineSchedule || studentData.status === 'scheduled_test' || studentData.status === 'test_completed' || studentData.status === 'passed' || studentData.status === 're_registered' || studentData.status === 'class_assigned') ? (
+            {!(studentData.isTestActive === true || hasActiveOnlineSchedule || studentData.status === 'scheduled_test' || hasCompletedCbtExam || studentData.status === 'passed' || studentData.status === 're_registered' || studentData.status === 'class_assigned') ? (
               <div className="bg-amber-50/80 border-2 border-amber-200 rounded-2xl p-8 text-center space-y-5 max-w-2xl mx-auto my-6 shadow-sm">
                 <div className="w-16 h-16 bg-amber-100 border border-amber-300 text-amber-700 rounded-2xl flex items-center justify-center mx-auto text-3xl shadow-inner">
                   🔒
@@ -3599,7 +3673,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
 
                       <div className="mt-6 pt-4 border-t border-slate-800/80">
-                        {(studentData.testSubmitted || studentData.status === 'test_completed' || studentData.status === 'passed' || studentData.status === 'failed' || (studentData.finalScore !== undefined && Number(studentData.finalScore) > 0)) ? (
+                        {hasCompletedCbtExam ? (
                           <div className="p-3 bg-slate-900 border border-slate-700 rounded-xl text-center text-slate-300 font-bold text-xs space-y-1">
                             <div className="flex items-center justify-center gap-2 text-emerald-400">
                               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -3647,8 +3721,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {/* Detail Jawaban Benar & Salah Button */}
+                {hasCompletedCbtExam && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAnswerReviewModal(true)}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer"
+                  >
+                    <Eye className="w-4 h-4" />
+                    <span>Lihat Jawaban Benar &amp; Salah</span>
+                  </button>
+                )}
+
                 {/* Download Hasil Ujian Button */}
-                {(studentData.status === 'test_completed' || studentData.status === 'passed' || studentData.status === 'failed' || studentData.status === 're_registered' || studentData.status === 'class_assigned' || studentData.finalScore !== undefined) && (
+                {hasCompletedCbtExam && (
                   <button
                     onClick={handleDownloadExamResult}
                     className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer"
@@ -3680,7 +3766,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   </button>
                 )}
 
-                {!isTakingExam && studentData.status !== 'test_completed' && studentData.status !== 'passed' && studentData.status !== 'failed' && (
+                {!isTakingExam && !hasCompletedCbtExam && (
                   <button
                     onClick={handleStartExam}
                     className="px-5 py-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-extrabold text-xs rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer animate-pulse shrink-0"
@@ -3706,7 +3792,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <div className="font-bold">Tes Diagnostik Awal</div>
                       <div className="text-slate-500 text-[11px]">Bobot 30%</div>
                     </div>
-                    <div className="text-base font-bold text-emerald-700">
+                    <div className="text-base font-bold text-emerald-700 tabular-nums">
                       {studentData.diagnosticScore !== undefined ? studentData.diagnosticScore : '-'}
                     </div>
                   </div>
@@ -3716,7 +3802,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <div className="font-bold">Tes Pengetahuan Umum (TPU)</div>
                       <div className="text-slate-500 text-[11px]">Bobot 40%</div>
                     </div>
-                    <div className="text-base font-bold text-emerald-700">
+                    <div className="text-base font-bold text-emerald-700 tabular-nums">
                       {studentData.generalScore !== undefined ? studentData.generalScore : '-'}
                     </div>
                   </div>
@@ -3726,20 +3812,60 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <div className="font-bold">Tes Diniyyah & Baca Al-Qur'an</div>
                       <div className="text-slate-500 text-[11px]">Bobot 30%</div>
                     </div>
-                    <div className="text-base font-bold text-emerald-700">
+                    <div className="text-base font-bold text-emerald-700 tabular-nums">
                       {studentData.religiousScore !== undefined ? studentData.religiousScore : '-'}
                     </div>
                   </div>
 
+                  {hasCompletedCbtExam && studentAnswerStats && studentAnswerStats.totalDijawab > 0 && (
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-center">
+                        <div className="text-[11px] font-bold text-emerald-700 flex items-center justify-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Jawaban Benar</span>
+                        </div>
+                        <div className="text-lg font-black text-emerald-800 tabular-nums mt-0.5">
+                          {studentAnswerStats.jumlahBenar}
+                        </div>
+                      </div>
+                      <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 text-center">
+                        <div className="text-[11px] font-bold text-rose-700 flex items-center justify-center gap-1">
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Jawaban Salah</span>
+                        </div>
+                        <div className="text-lg font-black text-rose-800 tabular-nums mt-0.5">
+                          {studentAnswerStats.jumlahSalah}
+                        </div>
+                      </div>
+                      <div className="p-3 bg-white rounded-xl border border-slate-200 text-center">
+                        <div className="text-[11px] font-bold text-slate-600">Total Soal</div>
+                        <div className="text-lg font-black text-slate-800 tabular-nums mt-0.5">
+                          {studentAnswerStats.totalSoal}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="p-4 bg-emerald-900 text-white rounded-xl flex justify-between items-center">
                     <div>
                       <div className="font-bold text-xs uppercase tracking-wider text-emerald-200">Nilai Akhir Rata-Rata</div>
-                      <div className="text-[10px] text-emerald-300">Dihitung Otomatis</div>
+                      <div className="text-[10px] text-emerald-300 tabular-nums">Dihitung Otomatis &bull; Passing Grade: &ge; {activePassingGrade}</div>
                     </div>
-                    <div className="text-2xl font-black font-mono text-amber-300">
+                    <div className="text-2xl font-black font-mono text-amber-300 tabular-nums">
                       {studentData.finalScore !== undefined ? studentData.finalScore : 'Menunggu Tes'}
                     </div>
                   </div>
+
+                  {hasCompletedCbtExam && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAnswerReviewModal(true)}
+                      className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4" />
+                      <span>Lihat Rincian Jawaban Benar &amp; Salah</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -5538,18 +5664,55 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <h3 className="text-xl font-black text-emerald-400">
                   Pengiriman Jawaban Berhasil!
                 </h3>
-                {/* REQUIRED EXACT NOTIFICATION TEXT */}
                 <p className="text-base font-bold text-slate-100 bg-slate-950 p-4 rounded-xl border border-slate-800 leading-relaxed">
                   "Terimakasih anda telah mengirimkan jawaban, semoga lulus"
                 </p>
               </div>
 
+              {studentData.finalScore !== undefined && (
+                <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Nilai Akhir Ujian:</span>
+                    <span className="text-xl font-black text-amber-300 tabular-nums">
+                      {studentData.finalScore} / 100
+                    </span>
+                  </div>
+                  {studentAnswerStats && studentAnswerStats.totalDijawab > 0 && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800">
+                      <div className="p-2 bg-emerald-950/60 border border-emerald-800/60 rounded-lg">
+                        <div className="text-[10px] text-emerald-300 font-semibold">Jawaban Benar</div>
+                        <div className="text-base font-black text-emerald-400 tabular-nums">
+                          {studentAnswerStats.jumlahBenar}
+                        </div>
+                      </div>
+                      <div className="p-2 bg-rose-950/60 border border-rose-800/60 rounded-lg">
+                        <div className="text-[10px] text-rose-300 font-semibold">Jawaban Salah</div>
+                        <div className="text-base font-black text-rose-400 tabular-nums">
+                          {studentAnswerStats.jumlahSalah}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <p className="text-xs text-slate-400">
-                Nilai ujian Anda telah tersimpan dan dapat dilihat pada menu Hasil Tes & Pengumuman Kelulusan.
+                Nilai ujian Anda telah tersimpan dan dapat dilihat pada menu Hasil Tes &amp; Pengumuman Kelulusan.
               </p>
 
-              {/* 5. FITUR DOWNLOAD HASIL UJIAN */}
-              <div className="space-y-2.5 pt-2">
+              {/* FITUR DOWNLOAD & DETAIL JAWABAN HASIL UJIAN */}
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSuccessModal(false);
+                    setShowAnswerReviewModal(true);
+                  }}
+                  className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Lihat Jawaban Benar &amp; Salah</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleDownloadExamResult}
@@ -5634,6 +5797,28 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
           </div>
         )}
+
+        {/* MODAL RINCIAN JAWABAN BENAR & SALAH PESERTA */}
+        <CbtAnswerReviewModal
+          isOpen={showAnswerReviewModal}
+          onClose={() => setShowAnswerReviewModal(false)}
+          pesertaId={studentData.id}
+          ujianId={matchingStudentHasil?.ujianId || activeUjianDatabaseId}
+          namaPeserta={studentData.fullName}
+          registrationNumber={studentData.registrationNumber}
+          nilaiTotal={studentData.finalScore}
+          nilaiDiagnostik={studentData.diagnosticScore}
+          nilaiTpu={studentData.generalScore}
+          nilaiDiniyyah={studentData.religiousScore}
+          statusKelulusan={
+            matchingStudentHasil?.statusKelulusan ??
+            (studentData.finalScore !== undefined
+              ? studentData.finalScore >= activePassingGrade
+                ? 'LULUS'
+                : 'BELUM LULUS'
+              : undefined)
+          }
+        />
       </div>
     </div>
   );

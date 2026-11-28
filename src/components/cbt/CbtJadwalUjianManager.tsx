@@ -86,8 +86,10 @@ export const CbtJadwalUjianManager: React.FC = () => {
   const updateMutation = useMutation({
     mutationFn: updateUjianSupabase,
     onSuccess: () => {
-      toast.success('Jadwal ujian berhasil diperbarui di Supabase!');
+      toast.success('Jadwal ujian & passing grade berhasil diperbarui di Supabase!');
       queryClient.invalidateQueries({ queryKey: ['cbt_ujian'] });
+      queryClient.invalidateQueries({ queryKey: ['cbt_hasil'] });
+      queryClient.invalidateQueries({ queryKey: ['cbt_hasil_student'] });
       setShowModal(false);
       setEditingExam(null);
       reset();
@@ -137,7 +139,7 @@ export const CbtJadwalUjianManager: React.FC = () => {
       jumlahDiagnostik: exam.jumlahDiagnostik,
       jumlahTpu: exam.jumlahTpu,
       jumlahDiniyyah: exam.jumlahDiniyyah,
-      batasKelulusan: exam.batasKelulusan || 70,
+      batasKelulusan: exam.batasKelulusan ?? 70,
     });
     setShowModal(true);
   };
@@ -192,6 +194,7 @@ export const CbtJadwalUjianManager: React.FC = () => {
           testDate: data.tanggal,
           testTime: `${data.jamMulai} WIB`,
           durationMinutes: data.durasiMinutes,
+          passingGrade: data.batasKelulusan,
           isOnlineActive: data.status === 'aktif',
         }));
         saveTestSchedules(updated);
@@ -312,7 +315,7 @@ export const CbtJadwalUjianManager: React.FC = () => {
                       <div className="text-[10px] text-indigo-700 dark:text-indigo-400 font-bold">Total: {totalSoal} Soal</div>
                     </td>
                     <td className="p-3">
-                      <span className="font-extrabold text-emerald-700 dark:text-emerald-400">Passing Grade: {e.batasKelulusan || 70}</span>
+                      <span className="font-extrabold text-emerald-700 dark:text-emerald-400">Passing Grade: {e.batasKelulusan ?? 70}</span>
                     </td>
                     <td className="p-3">
                       <div className="flex flex-col gap-1 items-start">

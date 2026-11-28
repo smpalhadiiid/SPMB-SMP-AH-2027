@@ -276,19 +276,25 @@ export default function App() {
     }).catch(() => {});
 
     // 2. Realtime listener on spmb_app_state to ensure running text stays synchronized
-    const configChannel = supabase
-      .channel('spmb_website_config_realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'spmb_app_state', filter: 'key=eq.website_config' },
-        (payload: any) => {
-          if (isMounted && payload.new && payload.new.payload) {
-            setWebsiteConfig(payload.new.payload);
-            safeSetItem(KEYS.WEBSITE_CONFIG, JSON.stringify(payload.new.payload));
+    let configChannel: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      const configChannelName = `spmb_website_config_realtime_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      configChannel = supabase
+        .channel(configChannelName)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'spmb_app_state', filter: 'key=eq.website_config' },
+          (payload: any) => {
+            if (isMounted && payload.new && payload.new.payload) {
+              setWebsiteConfig(payload.new.payload);
+              safeSetItem(KEYS.WEBSITE_CONFIG, JSON.stringify(payload.new.payload));
+            }
           }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+    } catch (err) {
+      console.warn('Website config realtime fallback:', err);
+    }
 
     async function loadData() {
       setIsDataLoading(true);
@@ -370,7 +376,11 @@ export default function App() {
     return () => {
       isMounted = false;
       authListener?.subscription?.unsubscribe();
-      supabase.removeChannel(configChannel);
+      if (configChannel) {
+        try {
+          supabase.removeChannel(configChannel);
+        } catch {}
+      }
     };
   }, []);
 
