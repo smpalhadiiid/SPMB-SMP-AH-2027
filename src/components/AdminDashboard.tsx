@@ -57,6 +57,7 @@ import { downloadPaymentProofFile } from '../utils/paymentProofStorage';
 import { UserManagementSection } from './UserManagementSection';
 import { AccountSettingsSection } from './AccountSettingsSection';
 import { FilledClassesSection } from './FilledClassesSection';
+import { ClassPlacementSection } from './ClassPlacementSection';
 import { PaymentRepository } from '../repositories/PaymentRepository';
 import { generateUUID } from '../utils/uuid';
 import { StudentRepository } from '../repositories/StudentRepository';
@@ -3132,51 +3133,12 @@ NOTIFY pgrst, 'reload schema';`;
 
         {/* TAB 8: PENEMPATAN KELAS */}
         {activeTab === 'placement' && (
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-            <h3 className="text-lg font-bold text-slate-900 border-b border-slate-200 pb-3">
-              Penempatan Kelas Murid Baru (Plotting Rombel)
-            </h3>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 border-b font-bold text-slate-700">
-                    <th className="p-3 text-center w-14">No. Urut</th>
-                    <th className="p-3">No. Reg</th>
-                    <th className="p-3">Nama Siswa</th>
-                    <th className="p-3">Daftar Ulang</th>
-                    <th className="p-3">Kelas Terpasang</th>
-                    <th className="p-3">Pilih Kelas</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {students.map((s, idx) => (
-                    <tr key={s.id} className="hover:bg-slate-50">
-                      <td className="p-3 text-center font-mono font-bold text-slate-500">{idx + 1}</td>
-                      <td className="p-3 font-mono font-bold text-emerald-800">{s.registrationNumber}</td>
-                      <td className="p-3 font-semibold">{s.fullName}</td>
-                      <td className="p-3 font-bold uppercase">{s.initialPaymentStatus}</td>
-                      <td className="p-3 font-bold text-blue-700">{s.assignedClassName || 'Belum'}</td>
-                      <td className="p-3">
-                        <select
-                          value={s.assignedClassId || ''}
-                          onChange={(e) => handleAssignClass(s.id, e.target.value)}
-                          className="p-1.5 border rounded text-xs bg-white"
-                        >
-                          <option value="">-- Pilih Kelas --</option>
-                          {classQuotas.map(q => (
-                            <option key={q.id} value={q.id}>
-                              {q.className} (Sisa: {q.capacity - q.filled})
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <ClassPlacementSection
+            students={students}
+            classQuotas={classQuotas}
+            onUpdateStudents={onUpdateStudents}
+            onUpdateQuotas={onUpdateQuotas}
+          />
         )}
 
         {/* TAB 8B: DATA KELAS TERISI */}
@@ -3185,6 +3147,7 @@ NOTIFY pgrst, 'reload schema';`;
             students={students}
             classQuotas={classQuotas}
             onUpdateStudents={onUpdateStudents}
+            onUpdateQuotas={onUpdateQuotas}
             isAdminMode={true}
           />
         )}

@@ -409,9 +409,9 @@ export function mapStudentToRow(s: Partial<StudentData>): Record<string, any> {
   if (s.initialPaymentDate !== undefined) row.initial_payment_date = sanitizeDate(s.initialPaymentDate);
   if (s.initialPaymentNotes !== undefined) row.initial_payment_notes = s.initialPaymentNotes;
 
-  if (s.assignedClassId !== undefined) row.assigned_class_id = s.assignedClassId;
-  if (s.assignedClassName !== undefined) row.assigned_class_name = s.assignedClassName;
-  if (s.assignedHomeroomTeacher !== undefined) row.assigned_homeroom_teacher = s.assignedHomeroomTeacher;
+  if (s.assignedClassId !== undefined) row.assigned_class_id = s.assignedClassId === '' ? null : s.assignedClassId;
+  if (s.assignedClassName !== undefined) row.assigned_class_name = s.assignedClassName === '' ? null : s.assignedClassName;
+  if (s.assignedHomeroomTeacher !== undefined) row.assigned_homeroom_teacher = s.assignedHomeroomTeacher === '' ? null : s.assignedHomeroomTeacher;
   if (s.firstDayDate !== undefined) row.first_day_date = sanitizeDate(s.firstDayDate);
   if (s.mplsInfo !== undefined) row.mpls_info = s.mplsInfo;
 

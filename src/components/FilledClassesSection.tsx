@@ -1,104 +1,189 @@
-import React, { useState } from 'react';
-import { StudentData, ClassQuota } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import Swal from 'sweetalert2';
+import { StudentData, ClassQuota, BamPaymentRecord } from '../types';
 import { exportToExcel } from '../utils/excelExporter';
 import {
-  Users, School, Search, Filter, Download, Printer, UserCheck,
-  Sparkles, CheckCircle2, UserX, GraduationCap, ArrowUpDown, RefreshCw, UserPlus
+  fetchNormalizedBamPayments,
+  fetchPlacementExamContext,
+  getStudentPlacementProfile,
+  normalizeClassName,
+  isStudentInQuota,
+  recalculateQuotaFilledCounts,
+} from '../utils/classPlacement';
+import {
+  Users, School, Search, Download, Printer,
+  UserX, GraduationCap,
 } from 'lucide-react';
 
 interface FilledClassesSectionProps {
   students: StudentData[];
   classQuotas: ClassQuota[];
-  onUpdateStudents?: (updated: StudentData[]) => void;
+  onUpdateStudents?: (updated: StudentData[]) => Promise<void> | void;
+  onUpdateQuotas?: (updated: ClassQuota[]) => Promise<void> | void;
   isAdminMode?: boolean;
 }
+
+const formatRupiah = (val: number) =>
+  `Rp ${Math.max(0, Math.round(val || 0)).toLocaleString('id-ID')}`;
 
 export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
   students,
   classQuotas,
   onUpdateStudents,
+  onUpdateQuotas,
   isAdminMode = false,
 }) => {
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [genderFilter, setGenderFilter] = useState<'all' | 'Laki-laki' | 'Perempuan'>('all');
+  const [bamPayments, setBamPayments] = useState<BamPaymentRecord[]>([]);
+  const [cbtScoreMap, setCbtScoreMap] = useState<
+    Record<string, { finalScore: number; diagnosticScore?: number; generalScore?: number; religiousScore?: number }>
+  >({});
+
+  useEffect(() => {
+    fetchNormalizedBamPayments().then(setBamPayments).catch(() => {});
+    fetchPlacementExamContext()
+      .then((ctx) => setCbtScoreMap(ctx.scoreByStudentId))
+      .catch(() => {});
+    const handleBamUpdate = () => {
+      fetchNormalizedBamPayments().then(setBamPayments).catch(() => {});
+    };
+    window.addEventListener('spmb_bam_payments_updated', handleBamUpdate);
+    return () => {
+      window.removeEventListener('spmb_bam_payments_updated', handleBamUpdate);
+    };
+  }, []);
+
+  const orderedQuotas = useMemo(() => {
+    return [...classQuotas]
+      .map((q) => ({ ...q, className: normalizeClassName(q.className) }))
+      .sort((a, b) => a.className.localeCompare(b.className, 'id', { numeric: true }));
+  }, [classQuotas]);
+
+  const profileMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getStudentPlacementProfile>>();
+    students.forEach((s) => {
+      map.set(
+        s.id,
+        getStudentPlacementProfile(s, bamPayments, {
+          cbtScoreOverride: cbtScoreMap[s.id],
+        })
+      );
+    });
+    return map;
+  }, [students, bamPayments, cbtScoreMap]);
 
   // Stats Calculations
-  const totalCapacity = classQuotas.reduce((acc, q) => acc + q.capacity, 0);
+  const totalCapacity = orderedQuotas.reduce((acc, q) => acc + q.capacity, 0);
 
   // Students who have an assigned class
-  const assignedStudents = students.filter(s => s.assignedClassId || s.assignedClassName);
-  const unassignedStudents = students.filter(s => !s.assignedClassId && !s.assignedClassName);
+  const assignedStudents = students.filter(
+    (s) => Boolean(s.assignedClassId || normalizeClassName(s.assignedClassName))
+  );
+  const unassignedStudents = students.filter(
+    (s) => !s.assignedClassId && !normalizeClassName(s.assignedClassName)
+  );
 
   const totalAssigned = assignedStudents.length;
   const totalRemainingQuota = Math.max(0, totalCapacity - totalAssigned);
 
-  const assignedLaki = assignedStudents.filter(s => s.gender === 'Laki-laki').length;
-  const assignedPerempuan = assignedStudents.filter(s => s.gender === 'Perempuan').length;
+  const assignedLaki = assignedStudents.filter((s) => s.gender === 'Laki-laki').length;
+  const assignedPerempuan = assignedStudents.filter((s) => s.gender === 'Perempuan').length;
 
-  // Filter students based on search, gender, and selected class filter
-  const getStudentsForClass = (classId?: string, className?: string) => {
-    return students.filter(s => {
-      const matchClass = classId
-        ? s.assignedClassId === classId || s.assignedClassName === className
-        : !s.assignedClassId && !s.assignedClassName;
-
+  // Filter students based on search, gender, and selected class
+  const getStudentsForClass = (quota: ClassQuota) => {
+    return students.filter((s) => {
+      const matchClass = isStudentInQuota(s, quota);
       const matchSearch =
         s.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
         s.registrationNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
         (s.previousSchoolName && s.previousSchoolName.toLowerCase().includes(searchQuery.toLowerCase()));
-
       const matchGender = genderFilter === 'all' || s.gender === genderFilter;
-
       return matchClass && matchSearch && matchGender;
     });
   };
 
-  // Move or assign student to class
-  const handleMoveClass = (studentId: string, newClassId: string) => {
+  // Move or assign student to class with real dynamic capacity check
+  const handleMoveClass = async (studentId: string, newClassId: string) => {
     if (!onUpdateStudents) return;
 
-    const targetQuota = classQuotas.find(q => q.id === newClassId);
-    const updated = students.map(s => {
-      if (s.id === studentId) {
-        if (!newClassId) {
+    if (!newClassId) {
+      const updated = students.map((s) => {
+        if (s.id === studentId) {
           return {
             ...s,
-            assignedClassId: undefined,
-            assignedClassName: undefined,
-            status: s.status === 'class_assigned' ? 're_registered' : s.status,
+            assignedClassId: '',
+            assignedClassName: '',
+            assignedHomeroomTeacher: '',
+            status: s.status === 'class_assigned' ? ('re_registered' as const) : s.status,
           };
         }
+        return s;
+      });
+      await onUpdateStudents(updated);
+      if (onUpdateQuotas) {
+        await onUpdateQuotas(recalculateQuotaFilledCounts(updated, classQuotas));
+      }
+      return;
+    }
+
+    const targetQuota = orderedQuotas.find((q) => q.id === newClassId);
+    if (!targetQuota) return;
+
+    const currentCount = students.filter(
+      (s) => s.id !== studentId && isStudentInQuota(s, targetQuota)
+    ).length;
+    if (currentCount >= targetQuota.capacity) {
+      Swal.fire({
+        icon: 'warning',
+        title: `Kuota Kelas ${targetQuota.className} Penuh`,
+        text: `Kelas ${targetQuota.className} sudah terisi ${currentCount}/${targetQuota.capacity} murid.`,
+      });
+      return;
+    }
+
+    const updated = students.map((s) => {
+      if (s.id === studentId) {
         return {
           ...s,
-          assignedClassId: targetQuota?.id,
-          assignedClassName: targetQuota?.className,
+          assignedClassId: targetQuota.id,
+          assignedClassName: targetQuota.className,
+          assignedHomeroomTeacher: targetQuota.homeroomTeacher,
           status: 'class_assigned' as const,
         };
       }
       return s;
     });
 
-    onUpdateStudents(updated);
+    await onUpdateStudents(updated);
+    if (onUpdateQuotas) {
+      await onUpdateQuotas(recalculateQuotaFilledCounts(updated, classQuotas));
+    }
   };
 
-  // Export Roster Excel
+  // Export Roster Excel with Nilai Tes & Pembayaran BAM
   const handleExportRoster = () => {
-    const exportData = assignedStudents.map((s, idx) => ({
-      'No. Urut': idx + 1,
-      'No Registrasi': s.registrationNumber,
-      'Nama Lengkap': s.fullName,
-      'Jenis Kelamin': s.gender,
-      'Kelas Terisi': s.assignedClassName || '-',
-      'Asal Sekolah': s.previousSchoolName || '-',
-      'HP Orang Tua': s.fatherPhone || s.motherPhone || s.phone || '-',
-      'Status Pendaftaran': s.status,
-    }));
+    const exportData = assignedStudents.map((s, idx) => {
+      const profile = profileMap.get(s.id);
+      return {
+        'No. Urut': idx + 1,
+        'No Registrasi': s.registrationNumber,
+        'Nama Lengkap': s.fullName,
+        'Jenis Kelamin': s.gender,
+        'Kelas Terisi': normalizeClassName(s.assignedClassName) || '-',
+        'Asal Sekolah': s.previousSchoolName || '-',
+        'Nilai Akhir Tes': profile?.finalScore ?? '-',
+        'Status BAM': profile?.bamStatus || 'Belum Bayar',
+        'BAM Dibayar': profile?.amountPaid ?? 0,
+        'Sisa BAM': profile?.remaining ?? 0,
+        'HP Orang Tua': s.fatherPhone || s.motherPhone || s.phone || '-',
+      };
+    });
 
     exportToExcel(exportData, `Roster_Kelas_Terisi_SPMB_${Date.now()}`, 'Data Roster Kelas');
   };
 
-  // Print Roster
   const handlePrintRoster = () => {
     window.print();
   };
@@ -115,7 +200,7 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
             Data Kelas Terisi SPMB TP 2027/2028
           </h2>
           <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-            Sistem pemantauan penempatan kelas terisi, statistik gender siswa per rombel, serta sisa daya tampung kelas 7.
+            Pemantauan penempatan kelas terisi lengkap dengan perolehan nilai tes, status pembayaran BAM, statistik gender per rombel, serta sisa daya tampung kelas 7.
           </p>
         </div>
 
@@ -141,7 +226,7 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
           <div className="text-[11px] text-slate-500 font-semibold">Total Rombel Kelas 7</div>
-          <div className="text-xl font-extrabold text-slate-900 mt-1">{classQuotas.length} Kelas</div>
+          <div className="text-xl font-extrabold text-slate-900 mt-1">{orderedQuotas.length} Kelas</div>
           <div className="text-[10px] text-slate-400 mt-0.5">Tahun Ajaran 2027/2028</div>
         </div>
 
@@ -215,7 +300,7 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
           <div className="flex items-center bg-slate-100 p-1 rounded-lg">
             <button
               onClick={() => setGenderFilter('all')}
-              className={`px-2.5 py-1 rounded font-bold transition-all ${
+              className={`px-2.5 py-1 rounded font-bold transition-all cursor-pointer ${
                 genderFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
@@ -223,7 +308,7 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
             </button>
             <button
               onClick={() => setGenderFilter('Laki-laki')}
-              className={`px-2.5 py-1 rounded font-bold transition-all ${
+              className={`px-2.5 py-1 rounded font-bold transition-all cursor-pointer ${
                 genderFilter === 'Laki-laki' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600'
               }`}
             >
@@ -231,7 +316,7 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
             </button>
             <button
               onClick={() => setGenderFilter('Perempuan')}
-              className={`px-2.5 py-1 rounded font-bold transition-all ${
+              className={`px-2.5 py-1 rounded font-bold transition-all cursor-pointer ${
                 genderFilter === 'Perempuan' ? 'bg-pink-600 text-white shadow-xs' : 'text-slate-600'
               }`}
             >
@@ -246,8 +331,8 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
             className="p-2 bg-slate-50 border border-slate-200 rounded-lg font-bold text-slate-800 focus:ring-2 focus:ring-blue-500 cursor-pointer"
           >
             <option value="all">Semua Rombel Kelas ({totalAssigned} Siswa)</option>
-            {classQuotas.map(q => {
-              const count = students.filter(s => s.assignedClassId === q.id || s.assignedClassName === q.className).length;
+            {orderedQuotas.map((q) => {
+              const count = students.filter((s) => isStudentInQuota(s, q)).length;
               return (
                 <option key={q.id} value={q.id}>
                   {q.className} ({count}/{q.capacity} Siswa)
@@ -261,14 +346,14 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
 
       {/* Roster per Class Display */}
       <div className="space-y-6">
-        {classQuotas
-          .filter(q => selectedClassFilter === 'all' || selectedClassFilter === q.id)
-          .map(q => {
-            const classStudents = getStudentsForClass(q.id, q.className);
-            const classLaki = classStudents.filter(s => s.gender === 'Laki-laki').length;
-            const classPerempuan = classStudents.filter(s => s.gender === 'Perempuan').length;
-            const totalInClass = students.filter(s => s.assignedClassId === q.id || s.assignedClassName === q.className).length;
-            const percentage = Math.min(100, (totalInClass / q.capacity) * 100);
+        {orderedQuotas
+          .filter((q) => selectedClassFilter === 'all' || selectedClassFilter === q.id)
+          .map((q) => {
+            const classStudents = getStudentsForClass(q);
+            const classLaki = classStudents.filter((s) => s.gender === 'Laki-laki').length;
+            const classPerempuan = classStudents.filter((s) => s.gender === 'Perempuan').length;
+            const totalInClass = students.filter((s) => isStudentInQuota(s, q)).length;
+            const percentage = q.capacity > 0 ? Math.min(100, (totalInClass / q.capacity) * 100) : 0;
 
             return (
               <div key={q.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -316,67 +401,91 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-100 text-slate-600 font-bold border-b border-slate-200 uppercase text-[10px]">
-                        <th className="p-3 text-center w-14">No. Urut</th>
+                        <th className="p-3 text-center w-12">No</th>
                         <th className="p-3">No. Reg SPMB</th>
                         <th className="p-3">Nama Lengkap Siswa</th>
                         <th className="p-3">L / P</th>
                         <th className="p-3">Asal Sekolah</th>
-                        <th className="p-3">No. Telepon / WA Wali</th>
-                        <th className="p-3">Status Daftar Ulang</th>
+                        <th className="p-3">Nilai Tes</th>
+                        <th className="p-3">Pembayaran BAM</th>
+                        <th className="p-3">No. WA Wali</th>
                         {isAdminMode && <th className="p-3 text-center">Aksi Pindah Kelas</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 text-slate-700">
                       {classStudents.length === 0 ? (
                         <tr>
-                          <td colSpan={isAdminMode ? 8 : 7} className="p-6 text-center text-slate-400 font-medium">
+                          <td colSpan={isAdminMode ? 9 : 8} className="p-6 text-center text-slate-400 font-medium">
                             Belum ada murid yang terisi di rombel {q.className}.
                           </td>
                         </tr>
                       ) : (
-                        classStudents.map((s, idx) => (
-                          <tr key={s.id} className="hover:bg-slate-50 transition-colors">
-                            <td className="p-3 text-center font-mono font-bold text-slate-600">{idx + 1}</td>
-                            <td className="p-3 font-mono font-bold text-emerald-800">{s.registrationNumber}</td>
-                            <td className="p-3 font-bold text-slate-900">{s.fullName}</td>
-                            <td className="p-3">
-                              <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                                s.gender === 'Laki-laki'
-                                  ? 'bg-blue-100 text-blue-800'
-                                  : 'bg-pink-100 text-pink-800'
-                              }`}>
-                                {s.gender === 'Laki-laki' ? 'L (Ikhwan)' : 'P (Akhwat)'}
-                              </span>
-                            </td>
-                            <td className="p-3 text-slate-600 font-medium">{s.previousSchoolName || '-'}</td>
-                            <td className="p-3 font-mono text-slate-600">{s.fatherPhone || s.motherPhone || s.phone || '-'}</td>
-                            <td className="p-3">
-                              <span className={`px-2.5 py-0.5 rounded-full font-extrabold text-[10px] ${
-                                s.initialPaymentStatus === 'verified'
-                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                  : 'bg-amber-100 text-amber-800 border border-amber-300'
-                              }`}>
-                                {s.initialPaymentStatus === 'verified' ? '✓ Lunas Registrasi' : 'Belum Lunas'}
-                              </span>
-                            </td>
-                            {isAdminMode && (
-                              <td className="p-3 text-center">
-                                <select
-                                  value={s.assignedClassId || ''}
-                                  onChange={(e) => handleMoveClass(s.id, e.target.value)}
-                                  className="p-1.5 border border-slate-300 rounded-lg text-xs bg-white font-semibold cursor-pointer"
+                        classStudents.map((s, idx) => {
+                          const profile = profileMap.get(s.id);
+                          return (
+                            <tr key={s.id} className="hover:bg-slate-50 transition-colors">
+                              <td className="p-3 text-center font-mono font-bold text-slate-600">{idx + 1}</td>
+                              <td className="p-3 font-mono font-bold text-emerald-800">{s.registrationNumber}</td>
+                              <td className="p-3 font-bold text-slate-900">{s.fullName}</td>
+                              <td className="p-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                    s.gender === 'Laki-laki'
+                                      ? 'bg-blue-100 text-blue-800'
+                                      : 'bg-pink-100 text-pink-800'
+                                  }`}
                                 >
-                                  {classQuotas.map(cq => (
-                                    <option key={cq.id} value={cq.id}>
-                                      Pindah: {cq.className}
-                                    </option>
-                                  ))}
-                                  <option value="">Keluarkan Dari Kelas</option>
-                                </select>
+                                  {s.gender === 'Laki-laki' ? 'L' : 'P'}
+                                </span>
                               </td>
-                            )}
-                          </tr>
-                        ))
+                              <td className="p-3 text-slate-600 font-medium">{s.previousSchoolName || '-'}</td>
+                              <td className="p-3">
+                                {profile?.hasTestScore && profile.finalScore !== null ? (
+                                  <span className="font-black text-indigo-800">
+                                    {profile.finalScore.toFixed(2).replace(/\.00$/, '')}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 font-medium">Belum</span>
+                                )}
+                              </td>
+                              <td className="p-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold text-[10px] border ${
+                                    profile?.bamStatus === 'Lunas'
+                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                      : profile?.bamStatus === 'Diangsur'
+                                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  }`}
+                                >
+                                  {profile?.bamStatus || 'Belum Bayar'}
+                                </span>
+                                {profile && profile.amountPaid > 0 && (
+                                  <div className="text-[10px] text-slate-500 mt-0.5">
+                                    {formatRupiah(profile.amountPaid)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-3 font-mono text-slate-600">{s.fatherPhone || s.motherPhone || s.phone || '-'}</td>
+                              {isAdminMode && (
+                                <td className="p-3 text-center">
+                                  <select
+                                    value={s.assignedClassId || ''}
+                                    onChange={(e) => handleMoveClass(s.id, e.target.value)}
+                                    className="p-1.5 border border-slate-300 rounded-lg text-xs bg-white font-semibold cursor-pointer"
+                                  >
+                                    {orderedQuotas.map((cq) => (
+                                      <option key={cq.id} value={cq.id}>
+                                        Pindah: {cq.className}
+                                      </option>
+                                    ))}
+                                    <option value="">Keluarkan Dari Kelas</option>
+                                  </select>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -395,7 +504,7 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
                   <span>Daftar Siswa Belum Memiliki Kelas ({unassignedStudents.length} Murid)</span>
                 </h3>
                 <p className="text-xs text-slate-800 mt-0.5">
-                  Siswa yang sudah mendaftar namun belum di-plotting ke rombongan belajar kelas 7.
+                  Siswa yang belum di-plotting ke rombongan belajar kelas 7 beserta nilai tes dan status pembayaran BAM.
                 </p>
               </div>
             </div>
@@ -404,53 +513,79 @@ export const FilledClassesSection: React.FC<FilledClassesSectionProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-amber-100/60 text-slate-800 font-bold border-b border-amber-200 uppercase text-[10px]">
-                    <th className="p-3 text-center w-14">No. Urut</th>
+                    <th className="p-3 text-center w-12">No</th>
                     <th className="p-3">No. Reg SPMB</th>
                     <th className="p-3">Nama Lengkap Siswa</th>
                     <th className="p-3">Gender</th>
                     <th className="p-3">Asal Sekolah</th>
-                    <th className="p-3">Status Pembayaran</th>
+                    <th className="p-3">Nilai Tes</th>
+                    <th className="p-3">Pembayaran BAM</th>
                     {isAdminMode && <th className="p-3 text-center">Plotting Ke Kelas</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-slate-700">
                   {unassignedStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={isAdminMode ? 7 : 6} className="p-6 text-center text-slate-400 font-medium">
+                      <td colSpan={isAdminMode ? 8 : 7} className="p-6 text-center text-slate-400 font-medium">
                         Seluruh siswa pendaftar telah memiliki alokasi kelas!
                       </td>
                     </tr>
                   ) : (
-                    unassignedStudents.map((s, idx) => (
-                      <tr key={s.id} className="hover:bg-amber-50/50 transition-colors">
-                        <td className="p-3 text-center font-mono font-bold text-slate-600">{idx + 1}</td>
-                        <td className="p-3 font-mono font-bold text-amber-900">{s.registrationNumber}</td>
-                        <td className="p-3 font-bold text-slate-900">{s.fullName}</td>
-                        <td className="p-3">{s.gender}</td>
-                        <td className="p-3 text-slate-600">{s.previousSchoolName || '-'}</td>
-                        <td className="p-3">
-                          <span className="px-2 py-0.5 bg-slate-100 text-slate-700 font-bold rounded text-[10px]">
-                            {s.status}
-                          </span>
-                        </td>
-                        {isAdminMode && (
-                          <td className="p-3 text-center">
-                            <select
-                              value=""
-                              onChange={(e) => handleMoveClass(s.id, e.target.value)}
-                              className="p-1.5 border border-amber-300 rounded-lg text-xs bg-amber-50 font-bold text-amber-900 cursor-pointer"
-                            >
-                              <option value="">-- Pilih Rombel --</option>
-                              {classQuotas.map(cq => (
-                                <option key={cq.id} value={cq.id}>
-                                  Plot ke {cq.className}
-                                </option>
-                              ))}
-                            </select>
+                    unassignedStudents.map((s, idx) => {
+                      const profile = profileMap.get(s.id);
+                      return (
+                        <tr key={s.id} className="hover:bg-amber-50/50 transition-colors">
+                          <td className="p-3 text-center font-mono font-bold text-slate-600">{idx + 1}</td>
+                          <td className="p-3 font-mono font-bold text-amber-900">{s.registrationNumber}</td>
+                          <td className="p-3 font-bold text-slate-900">{s.fullName}</td>
+                          <td className="p-3">{s.gender}</td>
+                          <td className="p-3 text-slate-600">{s.previousSchoolName || '-'}</td>
+                          <td className="p-3">
+                            {profile?.hasTestScore && profile.finalScore !== null ? (
+                              <span className="font-black text-indigo-800">
+                                {profile.finalScore.toFixed(2).replace(/\.00$/, '')}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">Belum</span>
+                            )}
                           </td>
-                        )}
-                      </tr>
-                    ))
+                          <td className="p-3">
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[10px] border ${
+                                profile?.bamStatus === 'Lunas'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : profile?.bamStatus === 'Diangsur'
+                                  ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {profile?.bamStatus || 'Belum Bayar'}
+                            </span>
+                            {profile && profile.amountPaid > 0 && (
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {formatRupiah(profile.amountPaid)}
+                              </div>
+                            )}
+                          </td>
+                          {isAdminMode && (
+                            <td className="p-3 text-center">
+                              <select
+                                value=""
+                                onChange={(e) => handleMoveClass(s.id, e.target.value)}
+                                className="p-1.5 border border-amber-300 rounded-lg text-xs bg-amber-50 font-bold text-amber-900 cursor-pointer"
+                              >
+                                <option value="">-- Pilih Rombel --</option>
+                                {orderedQuotas.map((cq) => (
+                                  <option key={cq.id} value={cq.id}>
+                                    Plot ke {cq.className}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

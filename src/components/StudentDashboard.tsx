@@ -5230,26 +5230,89 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         {activeTab === 'class' && (
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6">
             <div className="border-b border-slate-200 pb-4">
-              <h3 className="text-lg font-bold text-slate-900">Tahap 11 - 12: Penempatan Kelas & Informasi Masuk</h3>
+              <h3 className="text-lg font-bold text-slate-900">Tahap 11 - 12: Penempatan Kelas &amp; Informasi Masuk</h3>
               <p className="text-xs text-slate-500">
-                Informasi pembagian kelas, wali kelas, hari pertama masuk sekolah, dan petunjuk MPLS.
+                Penempatan kelas ditentukan berdasarkan <b>perolehan nilai tes</b> dan <b>data pembayaran Biaya Awal Masuk (BAM)</b> yang terverifikasi oleh Panitia.
               </p>
             </div>
 
-            {!(studentData.initialPaymentStatus === 'verified' || studentData.status === 're_registered' || studentData.status === 'class_assigned' || studentData.status === 'completed') ? (
-              <div className="bg-amber-50/80 border-2 border-amber-200 rounded-2xl p-8 text-center space-y-5 max-w-2xl mx-auto my-6 shadow-sm">
+            {/* Ringkasan Kriteria Penempatan: Nilai Tes & Pembayaran BAM */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/60 space-y-1.5 text-xs">
+                <div className="font-bold text-indigo-900 uppercase text-[10px] tracking-wider">
+                  Kriteria 1: Perolehan Nilai Tes
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-black text-indigo-800">
+                    {hasRealCbtScore && studentData.finalScore !== undefined && studentData.finalScore !== null
+                      ? Number(studentData.finalScore).toFixed(2).replace(/\.00$/, '')
+                      : hasRealCbtHasil && matchingStudentHasil
+                      ? Number(matchingStudentHasil.nilaiAkhir).toFixed(2).replace(/\.00$/, '')
+                      : '-'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                    (hasRealCbtScore || hasRealCbtHasil)
+                      ? (Number(studentData.finalScore ?? matchingStudentHasil?.nilaiAkhir ?? 0) >= activePassingGrade
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800')
+                      : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {(hasRealCbtScore || hasRealCbtHasil)
+                      ? (Number(studentData.finalScore ?? matchingStudentHasil?.nilaiAkhir ?? 0) >= activePassingGrade
+                          ? `Lulus (PG ${activePassingGrade})`
+                          : `Di Bawah PG (${activePassingGrade})`)
+                      : 'Belum Ada Nilai'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-indigo-800/80">
+                  Digunakan untuk pemetaan dan keseimbangan rombongan belajar.
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-1.5 text-xs">
+                <div className="font-bold text-emerald-900 uppercase text-[10px] tracking-wider">
+                  Kriteria 2: Data Pembayaran BAM
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
+                    isLunas
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : isAngsuran
+                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                      : hasPendingBamVerification
+                      ? 'bg-blue-100 text-blue-800 border-blue-300'
+                      : 'bg-slate-100 text-slate-600 border-slate-300'
+                  }`}>
+                    {isLunas
+                      ? 'Lunas'
+                      : isAngsuran
+                      ? 'Diangsur (Terverifikasi)'
+                      : hasPendingBamVerification
+                      ? 'Menunggu Verifikasi'
+                      : 'Belum Bayar'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-emerald-900/90 font-semibold">
+                  Dibayar: Rp {currentPaidAmount.toLocaleString('id-ID')} • Sisa: Rp {currentRemaining.toLocaleString('id-ID')}
+                </div>
+                {hasPendingBamVerification && pendingClaimedAmount > 0 && (
+                  <div className="text-[10px] text-blue-700 font-semibold">
+                    Bukti pembayaran Rp {pendingClaimedAmount.toLocaleString('id-ID')} sedang diverifikasi panitia.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {!(isLunas || isAngsuran || studentData.initialPaymentStatus === 'verified' || studentData.status === 're_registered' || studentData.status === 'class_assigned' || studentData.status === 'completed') ? (
+              <div className="bg-amber-50/80 border-2 border-amber-200 rounded-2xl p-8 text-center space-y-4 max-w-2xl mx-auto my-4 shadow-sm">
                 <div className="w-16 h-16 bg-amber-100 border border-amber-300 text-amber-700 rounded-2xl flex items-center justify-center mx-auto text-3xl shadow-inner">
                   🔒
                 </div>
                 <div className="space-y-2">
-                  <h4 className="text-xl font-bold text-slate-900">Fitur Penempatan Kelas & Kuota Terkunci</h4>
+                  <h4 className="text-xl font-bold text-slate-900">Fitur Penempatan Kelas &amp; Kuota Terkunci</h4>
                   <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-                    Setelah calon murid melakukan pembayaran Biaya Awal Masuk (BAM) dan diverifikasi LUNAS oleh Panitia Admin, calon murid dinyatakan <b>RESMI SEBAGAI MURID</b> dan dimasukkan ke dalam kuota penempatan kelas.
+                    Penempatan kelas dilakukan oleh Panitia setelah <b>perolehan nilai tes</b> tercatat dan pembayaran <b>Biaya Awal Masuk (BAM)</b> diverifikasi.
                   </p>
-                </div>
-                <div className="p-4 bg-slate-900 text-slate-200 rounded-xl text-xs text-left max-w-lg mx-auto space-y-1">
-                  <div className="font-bold text-amber-300">Status Pembayaran BAM Anda:</div>
-                  <div>Status: <b>{studentData.initialPaymentStatus === 'pending' ? '⏳ Bukti BAM Terunggah (Menunggu Verifikasi Admin)' : '❌ Belum Melakukan Pembayaran BAM'}</b></div>
                 </div>
               </div>
             ) : studentData.assignedClassName ? (
@@ -5259,10 +5322,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     Hasil Plotting Kelas Resmi:
                   </div>
                   <div className="text-3xl font-black text-amber-300">
-                    KELAS {studentData.assignedClassName}
+                    KELAS {studentData.assignedClassName.trim()}
                   </div>
                   <div className="space-y-2 text-xs text-slate-200">
-                    <div><span className="font-semibold">Wali Kelas:</span> {studentData.assignedHomeroomTeacher || 'Ustadz Ahmad Fauzi, S.Pd.I.'}</div>
+                    <div><span className="font-semibold">Wali Kelas:</span> {studentData.assignedHomeroomTeacher || 'Akan diumumkan Panitia'}</div>
                     <div><span className="font-semibold">Hari Pertama Masuk:</span> {studentData.firstDayDate || '12 Juli 2027'}</div>
                   </div>
                 </div>
@@ -5282,7 +5345,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <School className="w-12 h-12 text-slate-400 mx-auto" />
                 <div className="font-bold text-slate-800 text-base">Penempatan Kelas Sedang Diproses</div>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Penempatan kelas ditentukan oleh Panitia setelah verifikasi bukti pembayaran awal masuk (Daftar Ulang) dinyatakan lunas.
+                  Panitia sedang melakukan plotting rombel berdasarkan perolehan nilai tes dan data pembayaran BAM yang telah diverifikasi.
                 </p>
               </div>
             )}
