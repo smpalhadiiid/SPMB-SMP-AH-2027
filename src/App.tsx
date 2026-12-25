@@ -631,7 +631,6 @@ export default function App() {
             onLogout={handleLogout}
             onNavigateHome={handleNavigateHome}
             onOpenWhatsApp={handleOpenWhatsApp}
-            onRefreshAllData={handleRefreshAllData}
           />
 
           {/* Landing Page Content */}
