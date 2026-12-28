@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { StudentData, ClassQuota, CostBreakdown, SchoolInfo, TestSchedule, GasConfig, UserAccount, WebsiteConfig, ExamQuestion, BamPaymentRecord, BamInstallmentType } from '../types';
 import { exportToExcel } from '../utils/excelExporter';
 import { generateReportPDF, generateRegistrationPDF, generateExamCardPDF, generateExamResultPDF } from '../utils/pdfGenerator';
@@ -70,6 +70,9 @@ import {
   resolvePassingGrade,
 } from '../services/cbtSupabaseService';
 import { EditStudentModal } from './EditStudentModal';
+import { DuplicateStudentsModal } from './DuplicateStudentsModal';
+import { findDuplicateStudents } from '../utils/duplicateStudents';
+import { recalculateQuotaFilledCounts } from '../utils/classPlacement';
 import Swal from 'sweetalert2';
 
 
@@ -209,6 +212,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selectedStudent, setSelectedStudent] = useState<StudentData | null>(null);
   const [editingStudentForUpdate, setEditingStudentForUpdate] = useState<StudentData | null>(null);
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+  const [selectedApplicantIds, setSelectedApplicantIds] = useState<string[]>([]);
+  const [isDeletingStudents, setIsDeletingStudents] = useState<boolean>(false);
+  const [showDuplicateModal, setShowDuplicateModal] = useState<boolean>(false);
 
   const handleStudentUpdated = (updatedStudent: StudentData) => {
     const updatedList = students.map((s) => (s.id === updatedStudent.id ? updatedStudent : s));
@@ -643,6 +650,99 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setTimeout(() => setDownloadSuccessMsg(''), 5000);
   };
 
+  // Duplicate candidate detection (Nama, NISN, Email, No. Registrasi)
+  const duplicateInfo = useMemo(() => findDuplicateStudents(students), [students]);
+
+  // Action: Delete single or multiple students (Superadmin only)
+  const handleDeleteStudents = async (targets: StudentData[]) => {
+    if (!isSuperAdmin || targets.length === 0 || isDeletingStudents) return;
+
+    const previewNames = targets
+      .slice(0, 6)
+      .map(
+        (t) =>
+          `<li><b>${t.fullName}</b> <span style="font-family:monospace;color:#065f46;">(${t.registrationNumber})</span></li>`
+      )
+      .join('');
+    const moreCount = targets.length > 6 ? `<li style="color:#64748b;">...dan ${targets.length - 6} data lainnya</li>` : '';
+    const hasAssignedClass = targets.some((t) => Boolean(t.assignedClassId || t.assignedClassName?.trim()));
+    const hasVerifiedPay = targets.some(
+      (t) => t.formPaymentStatus === 'verified' || t.initialPaymentStatus === 'verified'
+    );
+
+    const warnings: string[] = [];
+    if (hasAssignedClass) warnings.push('Sebagian data sudah ditempatkan di kelas (kuota akan disesuaikan otomatis).');
+    if (hasVerifiedPay) warnings.push('Sebagian data memiliki pembayaran terverifikasi (riwayat terkait ikut terhapus).');
+
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `Hapus ${targets.length} Data Calon Murid?`,
+      html: `
+        <div style="text-align:left;font-size:13px;line-height:1.5;">
+          <p>Data berikut akan <b>dihapus permanen dari database</b> beserta data ujian/pembayaran terkait:</p>
+          <ul style="margin:8px 0 8px 18px;list-style:disc;">${previewNames}${moreCount}</ul>
+          ${
+            warnings.length > 0
+              ? `<div style="margin-top:8px;padding:8px 10px;background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;font-size:12px;color:#92400e;">${warnings.map((w) => `<div>• ${w}</div>`).join('')}</div>`
+              : ''
+          }
+        </div>
+      `,
+      showCancelButton: true,
+      confirmButtonText: `Ya, Hapus Permanen (${targets.length})`,
+      cancelButtonText: 'Batal',
+      confirmButtonColor: '#dc2626',
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    setIsDeletingStudents(true);
+    const deletedIds: string[] = [];
+    const failedMessages: string[] = [];
+
+    try {
+      for (const target of targets) {
+        const res = await StudentRepository.remove(target.id);
+        if (res.success) {
+          deletedIds.push(target.id);
+        } else {
+          failedMessages.push(`${target.fullName}: ${res.error?.message || 'Gagal menghapus'}`);
+        }
+      }
+
+      if (deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        const remainingStudents = students.filter((s) => !deletedSet.has(s.id));
+        onUpdateStudents(remainingStudents);
+        if (hasAssignedClass) {
+          onUpdateQuotas(recalculateQuotaFilledCounts(remainingStudents, classQuotas));
+        }
+        setSelectedApplicantIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        if (selectedStudent && deletedSet.has(selectedStudent.id)) {
+          setSelectedStudent(null);
+        }
+      }
+
+      if (failedMessages.length === 0) {
+        Swal.fire({
+          icon: 'success',
+          title: 'Data Berhasil Dihapus',
+          text: `${deletedIds.length} data calon murid telah dihapus permanen dari sistem.`,
+          timer: 2200,
+          showConfirmButton: false,
+        });
+      } else {
+        Swal.fire({
+          icon: deletedIds.length > 0 ? 'warning' : 'error',
+          title: deletedIds.length > 0 ? 'Sebagian Data Gagal Dihapus' : 'Gagal Menghapus Data',
+          html: `<div style="text-align:left;font-size:12px;"><p>Berhasil: <b>${deletedIds.length}</b> • Gagal: <b>${failedMessages.length}</b></p><ul style="margin-top:6px;list-style:disc;padding-left:18px;">${failedMessages.slice(0, 5).map((m) => `<li>${m}</li>`).join('')}</ul></div>`,
+        });
+      }
+    } finally {
+      setIsDeletingStudents(false);
+    }
+  };
+
   // Filtered Students
   const filteredStudents = students.filter(s => {
     const matchSearch =
@@ -656,6 +756,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       matchStatus = true;
     } else if (statusFilter === 'ready_download') {
       matchStatus = canDownloadStudentForm(s);
+    } else if (statusFilter === 'duplicates') {
+      matchStatus = duplicateInfo.duplicateStudentIds.has(s.id);
     } else {
       matchStatus = s.status === statusFilter;
     }
@@ -1996,6 +2098,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <option value="all">Semua Status</option>
                   <option value="ready_download">📄 Siap Unduh Formulir (Form Terisi + Bukti Transfer)</option>
+                  <option value="duplicates">⚠️ Data Ganda ({duplicateInfo.duplicateStudentIds.size})</option>
                   <option value="draft">Draft</option>
                   <option value="verifying_payment">Verifikasi Pembayaran</option>
                   <option value="filling_form">Pengisian Formulir</option>
@@ -2018,6 +2121,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   <span>Siap Unduh Formulir ({students.filter(s => canDownloadStudentForm(s)).length})</span>
                 </button>
+
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDuplicateModal(true)}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                      duplicateInfo.groups.length > 0
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-600 shadow-sm'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                    }`}
+                    title="Deteksi dan hapus data ganda calon murid (Khusus Superadmin)"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>
+                      {duplicateInfo.groups.length > 0
+                        ? `Kelola Data Ganda (${duplicateInfo.groups.length} Grup)`
+                        : 'Cek Data Ganda'}
+                    </span>
+                  </button>
+                )}
 
                 <div className="h-6 w-px bg-slate-300 hidden sm:block mx-1" />
 
@@ -2072,11 +2195,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
+            {/* Bulk Delete Action Bar (Superadmin Only) */}
+            {isSuperAdmin && selectedApplicantIds.length > 0 && (
+              <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="font-bold text-rose-900">
+                  {selectedApplicantIds.length} data calon murid dipilih untuk tindakan massal.
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isDeletingStudents}
+                    onClick={() => setSelectedApplicantIds([])}
+                    className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg font-semibold cursor-pointer"
+                  >
+                    Batal Pilih
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeletingStudents}
+                    onClick={() => {
+                      const targets = students.filter((s) => selectedApplicantIds.includes(s.id));
+                      handleDeleteStudents(targets);
+                    }}
+                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isDeletingStudents ? 'Menghapus...' : `Hapus Terpilih (${selectedApplicantIds.length})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-100 border-b text-slate-700 font-bold">
+                    {isSuperAdmin && (
+                      <th className="p-3 text-center w-10">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredStudents.length > 0 &&
+                            filteredStudents.every((s) => selectedApplicantIds.includes(s.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              const ids = Array.from(
+                                new Set([...selectedApplicantIds, ...filteredStudents.map((s) => s.id)])
+                              );
+                              setSelectedApplicantIds(ids);
+                            } else {
+                              const filteredSet = new Set(filteredStudents.map((s) => s.id));
+                              setSelectedApplicantIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+                            }
+                          }}
+                          className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          title="Pilih semua baris yang tampil"
+                        />
+                      </th>
+                    )}
                     <th className="p-3 text-center w-14">No. Urut</th>
                     <th className="p-3">No. Reg</th>
                     <th className="p-3">Nama Siswa</th>
@@ -2090,11 +2270,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y text-slate-700">
-                  {filteredStudents.map((s, idx) => (
-                    <tr key={s.id} className="hover:bg-slate-50">
+                  {filteredStudents.map((s, idx) => {
+                    const dupReasons = duplicateInfo.reasonsByStudentId.get(s.id);
+                    const isChecked = selectedApplicantIds.includes(s.id);
+                    return (
+                    <tr
+                      key={s.id}
+                      className={
+                        isChecked
+                          ? 'bg-rose-50/70'
+                          : dupReasons
+                          ? 'bg-amber-50/40 hover:bg-amber-50'
+                          : 'hover:bg-slate-50'
+                      }
+                    >
+                      {isSuperAdmin && (
+                        <td className="p-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={isDeletingStudents}
+                            onChange={() =>
+                              setSelectedApplicantIds((prev) =>
+                                prev.includes(s.id)
+                                  ? prev.filter((id) => id !== s.id)
+                                  : [...prev, s.id]
+                              )
+                            }
+                            className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          />
+                        </td>
+                      )}
                       <td className="p-3 text-center font-mono font-bold text-slate-600">{idx + 1}</td>
                       <td className="p-3 font-mono font-bold text-emerald-800">{s.registrationNumber}</td>
-                      <td className="p-3 font-semibold">{s.fullName}</td>
+                      <td className="p-3 font-semibold">
+                        <div>{s.fullName}</div>
+                        {dupReasons && dupReasons.length > 0 && (
+                          <div
+                            className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold"
+                            title={`Indikasi data ganda: ${dupReasons.join(', ')}`}
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            <span>Ganda ({dupReasons.join(', ')})</span>
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3">{s.gender === 'Laki-laki' ? 'L' : 'P'}</td>
                       <td className="p-3 text-slate-600">{s.previousSchoolName || '-'}</td>
                       <td className="p-3 font-mono">{s.phone}</td>
@@ -2221,10 +2441,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <MessageCircle className="w-3 h-3 text-emerald-100" />
                             <span>Kirim WA</span>
                           </button>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              disabled={isDeletingStudents}
+                              onClick={() => handleDeleteStudents([s])}
+                              className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-lg text-[10px] font-bold transition-colors flex items-center gap-1 cursor-pointer shadow-sm"
+                              title="Hapus Data Calon Murid Permanen (Khusus Superadmin)"
+                            >
+                              <Trash2 className="w-3 h-3 text-rose-100" />
+                              <span>Hapus</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -5937,6 +6170,17 @@ Kunci: B`}
           onClose={() => setEditingStudentForUpdate(null)}
           student={editingStudentForUpdate}
           onSaveSuccess={handleStudentUpdated}
+        />
+      )}
+
+      {/* MODAL KELOLA & HAPUS DATA GANDA (SUPERADMIN) */}
+      {isSuperAdmin && (
+        <DuplicateStudentsModal
+          isOpen={showDuplicateModal}
+          onClose={() => setShowDuplicateModal(false)}
+          duplicateResult={duplicateInfo}
+          isDeleting={isDeletingStudents}
+          onDeleteStudents={handleDeleteStudents}
         />
       )}
     </div>
