@@ -90,6 +90,7 @@ export const KepsekDashboard: React.FC<KepsekDashboardProps> = ({
           <FilledClassesSection
             students={students}
             classQuotas={classQuotas}
+            schoolInfo={schoolInfo}
             onUpdateStudents={onUpdateStudents}
             isAdminMode={false}
           />

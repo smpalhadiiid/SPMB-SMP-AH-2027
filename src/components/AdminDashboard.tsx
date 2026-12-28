@@ -3146,6 +3146,7 @@ NOTIFY pgrst, 'reload schema';`;
           <FilledClassesSection
             students={students}
             classQuotas={classQuotas}
+            schoolInfo={schoolInfo}
             onUpdateStudents={onUpdateStudents}
             onUpdateQuotas={onUpdateQuotas}
             isAdminMode={true}

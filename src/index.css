@@ -18,3 +18,15 @@
 .animate-marquee:hover {
   animation-play-state: paused;
 }
+
+@media print {
+  body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    background: #ffffff !important;
+  }
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+}
