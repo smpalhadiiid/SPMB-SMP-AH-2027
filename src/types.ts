@@ -501,6 +501,16 @@ export interface BamItem {
 
 export type BamPaymentStatus = 'Belum Bayar' | 'Diangsur' | 'Lunas' | 'BELUM BAYAR' | 'SEBAGIAN' | 'LUNAS' | 'Cicilan 1' | 'Cicilan 2' | 'Cicilan 3';
 
+export type BamDiscountCategory = 'none' | 'saudara' | 'melanjutkan' | 'lainnya';
+
+export interface BamDiscountConfig {
+  category: BamDiscountCategory;
+  amount: number; // Nominal potongan (Rp)
+  notes?: string; // Keterangan / alasan potongan (terutama untuk kategori lainnya)
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface BamPaymentRecord {
   id: string;
   transactionNumber: string; // e.g. TRX-BAM-001

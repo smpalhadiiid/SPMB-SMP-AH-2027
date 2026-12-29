@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
-import { BamPaymentRecord, SchoolInfo, StudentData } from '../../types';
+import { BamDiscountConfig, BamPaymentRecord, SchoolInfo, StudentData } from '../../types';
+import { getBamDiscountLabel } from '../../utils/bamDiscount';
 import {
   BamInstallmentEntry,
   buildBamInstallmentSummary,
@@ -28,6 +29,9 @@ export interface AdminBamRecapSourceRow {
   registrationNumber: string;
   fullName: string;
   gender: 'Laki-laki' | 'Perempuan';
+  grossBam?: number;
+  discount?: BamDiscountConfig | null;
+  discountAmount?: number;
   totalBam: number;
   amountPaid: number;
   remaining: number;
@@ -177,7 +181,10 @@ export const AdminBamInstallmentRecapTable: React.FC<AdminBamInstallmentRecapTab
         'No. Pendaftaran': r.source.registrationNumber,
         'Nama Calon Murid': r.source.fullName,
         'L/P': r.source.gender === 'Perempuan' ? 'Akhwat (P)' : 'Ikhwan (L)',
-        'Total Tagihan BAM': r.source.totalBam,
+        'Total BAM Awal': r.source.grossBam ?? r.source.totalBam,
+        'Kategori Potongan': r.source.discount ? getBamDiscountLabel(r.source.discount) : '-',
+        'Nominal Potongan': r.source.discountAmount || 0,
+        'Tagihan Bersih BAM': r.source.totalBam,
       };
       installmentColIndices.forEach((colIdx) => {
         const entry = r.verifiedInstallments[colIdx];
@@ -245,6 +252,7 @@ export const AdminBamInstallmentRecapTable: React.FC<AdminBamInstallmentRecapTab
                   <td>
                     <div style="font-weight:700;color:#0f172a;">${escapeHtml(r.source.fullName)}</div>
                     <div style="font-size:8.5px;color:#64748b;font-family:monospace;">${escapeHtml(r.source.registrationNumber)} • ${r.source.gender === 'Perempuan' ? 'Akhwat' : 'Ikhwan'}</div>
+                    ${(r.source.discountAmount || 0) > 0 ? `<div style="font-size:8px;color:#6d28d9;font-weight:700;">Diskon ${escapeHtml(getBamDiscountLabel(r.source.discount))}: -${escapeHtml(formatRupiah(r.source.discountAmount || 0))}</div>` : ''}
                   </td>
                   ${tdInst}
                   <td style="text-align:right;font-family:monospace;font-weight:700;color:#047857;">${escapeHtml(formatRupiah(r.totalVerifiedPaid))}</td>
@@ -662,6 +670,11 @@ export const AdminBamInstallmentRecapTable: React.FC<AdminBamInstallmentRecapTab
                         >
                           {row.source.gender === 'Perempuan' ? 'Akhwat' : 'Ikhwan'}
                         </span>
+                        {row.source.discount && (row.source.discountAmount || 0) > 0 && (
+                          <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 font-bold">
+                            Diskon {getBamDiscountLabel(row.source.discount)}: −{formatRupiah(row.source.discountAmount || 0)}
+                          </span>
+                        )}
                         {row.pendingCount > 0 && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 font-bold">
                             <Clock className="w-2.5 h-2.5" />

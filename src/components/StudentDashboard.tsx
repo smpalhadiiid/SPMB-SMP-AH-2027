@@ -20,7 +20,7 @@ import {
 } from '../services/cbtMonitoringService';
 import { supabase } from '../utils/supabaseClient';
 import toast from 'react-hot-toast';
-import { StudentData, SchoolInfo, CostBreakdown, UserAccount, ExamQuestion, TestSchedule } from '../types';
+import { StudentData, SchoolInfo, CostBreakdown, UserAccount, ExamQuestion, TestSchedule, BamDiscountConfig } from '../types';
 import { PaymentRepository } from '../repositories/PaymentRepository';
 import { ExamQuestionRepository } from '../repositories/ExamQuestionRepository';
 import { StudentRepository } from '../repositories/StudentRepository';
@@ -65,6 +65,15 @@ import {
 } from '../utils/bamPricing';
 import { BamInstallmentHistoryPanel } from './payment/BamInstallmentHistoryPanel';
 import { PaymentProofModal, ProofModalData } from './payment/PaymentProofModal';
+import {
+  BAM_DISCOUNT_STORAGE_KEY,
+  BAM_DISCOUNT_UPDATED_EVENT,
+  computeNetBamTotal,
+  fetchBamDiscountsFromSupabase,
+  getBamDiscountLabel,
+  getStoredBamDiscounts,
+  getStudentBamDiscount,
+} from '../utils/bamDiscount';
 
 interface StudentDashboardProps {
   currentUser: UserAccount;
@@ -560,7 +569,38 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       }, 0)
     : 0;
 
-  const totalBamCost = linkedBamRecord?.totalBamCost || (hasCustomCost ? calculatedCustomTotal : getTotalBamCost(studentData));
+  const [bamDiscounts, setBamDiscounts] = useState<Record<string, BamDiscountConfig>>(() =>
+    getStoredBamDiscounts()
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchBamDiscountsFromSupabase().then((remote) => {
+      if (!cancelled && remote) {
+        setBamDiscounts(remote);
+      }
+    });
+    const handleUpdated = () => setBamDiscounts(getStoredBamDiscounts());
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === BAM_DISCOUNT_STORAGE_KEY) {
+        setBamDiscounts(getStoredBamDiscounts());
+      }
+    };
+    window.addEventListener(BAM_DISCOUNT_UPDATED_EVENT, handleUpdated);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(BAM_DISCOUNT_UPDATED_EVENT, handleUpdated);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  const grossBamCost = hasCustomCost ? calculatedCustomTotal : (linkedBamRecord?.totalBamCost || getTotalBamCost(studentData));
+  const studentBamDiscount = getStudentBamDiscount(bamDiscounts, studentData);
+  const { discountAmount: bamDiscountAmount, netBam: totalBamCost } = computeNetBamTotal(
+    grossBamCost,
+    studentBamDiscount
+  );
 
   // Akumulasi total pembayaran yang SUDAH DIVERIFIKASI RESMI dari admin
   const totalPaidFromRecords = matchingBamPayments.reduce((acc: number, curr: any) => acc + (Number(curr.amountPaid) || 0), 0);
@@ -4093,11 +4133,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 {/* Real Metrics Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div className="bg-white/90 backdrop-blur-xs p-3.5 rounded-xl border border-emerald-200">
-                    <div className="text-[10px] font-bold text-slate-500 uppercase">Total Kewajiban BAM ({studentData.gender || 'Santri'})</div>
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">
+                      {bamDiscountAmount > 0 ? 'Tagihan Bersih BAM' : `Total Kewajiban BAM (${studentData.gender || 'Santri'})`}
+                    </div>
                     <div className="text-lg font-black font-mono text-slate-900 mt-0.5">
                       Rp {totalBamCost.toLocaleString('id-ID')}
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Ketetapan Resmi SPMB</div>
+                    {bamDiscountAmount > 0 ? (
+                      <div className="text-[10px] text-purple-700 font-semibold mt-0.5">
+                        <span className="line-through text-slate-400 mr-1">Rp {grossBamCost.toLocaleString('id-ID')}</span>
+                        Potongan {getBamDiscountLabel(studentBamDiscount)}: -Rp {bamDiscountAmount.toLocaleString('id-ID')}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-slate-500 mt-0.5">Ketetapan Resmi SPMB</div>
+                    )}
                   </div>
                   <div className="bg-white/90 backdrop-blur-xs p-3.5 rounded-xl border border-emerald-200">
                     <div className="text-[10px] font-bold text-emerald-700 uppercase">Total Yang Sudah Dibayar</div>
@@ -4159,11 +4208,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 {/* Real Metrics Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div className="bg-white/90 backdrop-blur-xs p-3.5 rounded-xl border border-amber-200">
-                    <div className="text-[10px] font-bold text-slate-500 uppercase">Total Kewajiban BAM ({studentData.gender || 'Santri'})</div>
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">
+                      {bamDiscountAmount > 0 ? 'Tagihan Bersih BAM' : `Total Kewajiban BAM (${studentData.gender || 'Santri'})`}
+                    </div>
                     <div className="text-lg font-black font-mono text-slate-900 mt-0.5">
                       Rp {totalBamCost.toLocaleString('id-ID')}
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Total Biaya Awal Masuk</div>
+                    {bamDiscountAmount > 0 ? (
+                      <div className="text-[10px] text-purple-700 font-semibold mt-0.5">
+                        <span className="line-through text-slate-400 mr-1">Rp {grossBamCost.toLocaleString('id-ID')}</span>
+                        Potongan {getBamDiscountLabel(studentBamDiscount)}: -Rp {bamDiscountAmount.toLocaleString('id-ID')}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-slate-500 mt-0.5">Total Biaya Awal Masuk</div>
+                    )}
                   </div>
                   <div className="bg-white/90 backdrop-blur-xs p-3.5 rounded-xl border border-amber-200">
                     <div className="text-[10px] font-bold text-amber-800 uppercase">Sudah Dibayar (Angsuran Tercatat)</div>
@@ -4220,11 +4278,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div className="bg-white/90 backdrop-blur-xs p-3.5 rounded-xl border border-amber-200">
-                    <div className="text-[10px] font-bold text-slate-500 uppercase">Total Kewajiban BAM ({studentData.gender || 'Santri'})</div>
+                    <div className="text-[10px] font-bold text-slate-500 uppercase">
+                      {bamDiscountAmount > 0 ? 'Tagihan Bersih BAM' : `Total Kewajiban BAM (${studentData.gender || 'Santri'})`}
+                    </div>
                     <div className="text-lg font-black font-mono text-slate-900 mt-0.5">
                       Rp {totalBamCost.toLocaleString('id-ID')}
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Total Biaya Awal Masuk</div>
+                    {bamDiscountAmount > 0 ? (
+                      <div className="text-[10px] text-purple-700 font-semibold mt-0.5">
+                        <span className="line-through text-slate-400 mr-1">Rp {grossBamCost.toLocaleString('id-ID')}</span>
+                        Potongan {getBamDiscountLabel(studentBamDiscount)}: -Rp {bamDiscountAmount.toLocaleString('id-ID')}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-slate-500 mt-0.5">Total Biaya Awal Masuk</div>
+                    )}
                   </div>
                   <div className="bg-white/90 backdrop-blur-xs p-3.5 rounded-xl border border-amber-200">
                     <div className="text-[10px] font-bold text-amber-800 uppercase">Nominal Bukti Ditransfer</div>
@@ -4258,6 +4325,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             <BamInstallmentHistoryPanel
               records={allStudentBamPayments}
               totalBamCost={totalBamCost}
+              grossBamCost={grossBamCost}
+              discount={studentBamDiscount}
               student={studentData}
               schoolInfo={schoolInfo}
               title="Riwayat Angsuran / Cicilan Pembayaran BAM"

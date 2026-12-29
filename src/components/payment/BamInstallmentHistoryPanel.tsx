@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BamPaymentRecord, SchoolInfo, StudentData } from '../../types';
+import { BamDiscountConfig, BamPaymentRecord, SchoolInfo, StudentData } from '../../types';
+import { getBamDiscountLabel } from '../../utils/bamDiscount';
 import {
   BamInstallmentEntry,
   buildBamHistoryPrintableHtml,
@@ -28,6 +29,8 @@ import {
 interface BamInstallmentHistoryPanelProps {
   records: BamPaymentRecord[];
   totalBamCost: number;
+  grossBamCost?: number;
+  discount?: BamDiscountConfig | null;
   student: Partial<StudentData>;
   schoolInfo: SchoolInfo;
   title?: string;
@@ -40,6 +43,8 @@ type StatusFilter = 'all' | 'verified' | 'pending' | 'rejected';
 export const BamInstallmentHistoryPanel: React.FC<BamInstallmentHistoryPanelProps> = ({
   records,
   totalBamCost,
+  grossBamCost,
+  discount,
   student,
   schoolInfo,
   title = 'Riwayat Angsuran / Cicilan Pembayaran BAM',
@@ -189,10 +194,18 @@ export const BamInstallmentHistoryPanel: React.FC<BamInstallmentHistoryPanelProp
         {/* Summary Mini Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-            <div className="text-[10px] font-bold uppercase text-slate-500">Total Kewajiban</div>
+            <div className="text-[10px] font-bold uppercase text-slate-500">
+              {discount && discount.category !== 'none' && discount.amount > 0 ? 'Tagihan Bersih' : 'Total Kewajiban'}
+            </div>
             <div className="text-xs sm:text-sm font-black font-mono text-slate-900 mt-0.5">
               {formatRupiah(summary.totalBamCost)}
             </div>
+            {discount && discount.category !== 'none' && discount.amount > 0 && (
+              <div className="text-[10px] font-semibold text-purple-700 mt-0.5 leading-tight">
+                {grossBamCost ? `${formatRupiah(grossBamCost)} − ` : 'Diskon '}
+                {formatRupiah(discount.amount)} ({getBamDiscountLabel(discount)})
+              </div>
+            )}
           </div>
           <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
             <div className="text-[10px] font-bold uppercase text-emerald-700">

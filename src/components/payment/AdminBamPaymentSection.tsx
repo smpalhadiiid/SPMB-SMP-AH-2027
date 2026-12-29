@@ -29,6 +29,7 @@ import {
   BamItem,
   BamGender,
   CostBreakdown,
+  BamDiscountConfig,
 } from '../../types';
 import {
   getStoredBamPayments,
@@ -39,6 +40,17 @@ import {
 import { PaymentRepository } from '../../repositories/PaymentRepository';
 import { BamInstallmentHistoryPanel } from './BamInstallmentHistoryPanel';
 import { AdminBamInstallmentRecapTable } from './AdminBamInstallmentRecapTable';
+import { BamDiscountModal } from './BamDiscountModal';
+import {
+  BAM_DISCOUNT_STORAGE_KEY,
+  BAM_DISCOUNT_UPDATED_EVENT,
+  computeNetBamTotal,
+  fetchBamDiscountsFromSupabase,
+  getBamDiscountLabel,
+  getStoredBamDiscounts,
+  getStudentBamDiscount,
+  saveStudentBamDiscount,
+} from '../../utils/bamDiscount';
 import {
   BAM_CONFIG,
   DEFAULT_BAM_ITEMS_IKHWAN,
@@ -64,7 +76,7 @@ import {
   Calendar, DollarSign, Calculator, Trash2, Database, Pencil,
   Upload, Download, Save, AlertCircle, Info, Eye, Layers, ShieldCheck,
   Image as ImageIcon, ZoomIn, RefreshCw, Check, RotateCcw,
-  AlertTriangle, FileSpreadsheet, X, UserCheck, User, CreditCard
+  AlertTriangle, FileSpreadsheet, X, UserCheck, User, CreditCard, Tag
 } from 'lucide-react';
 import { PaymentProofModal, ProofModalData } from './PaymentProofModal';
 import { PaymentProofThumbnail } from './PaymentProofThumbnail';
@@ -112,6 +124,33 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
   const [isLoadingBamItems, setIsLoadingBamItems] = useState(false);
   const [isSavingToSupabase, setIsSavingToSupabase] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+  const [bamDiscounts, setBamDiscounts] = useState<Record<string, BamDiscountConfig>>(() =>
+    getStoredBamDiscounts()
+  );
+  const [discountTargetStudent, setDiscountTargetStudent] = useState<StudentBamSummary | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchBamDiscountsFromSupabase().then((remote) => {
+      if (!cancelled && remote) {
+        setBamDiscounts(remote);
+      }
+    });
+
+    const handleUpdated = () => setBamDiscounts(getStoredBamDiscounts());
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === BAM_DISCOUNT_STORAGE_KEY) {
+        setBamDiscounts(getStoredBamDiscounts());
+      }
+    };
+    window.addEventListener(BAM_DISCOUNT_UPDATED_EVENT, handleUpdated);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(BAM_DISCOUNT_UPDATED_EVENT, handleUpdated);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
 
   // Load items from Supabase on mount
   const reloadBamItemsFromSupabase = async () => {
@@ -611,6 +650,9 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
     fullName: string;
     gender: 'Laki-laki' | 'Perempuan';
     rawGender: BamGender;
+    grossBam: number;
+    discount: BamDiscountConfig | null;
+    discountAmount: number;
     totalBam: number;
     amountPaid: number;
     remaining: number;
@@ -633,8 +675,11 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
       const rawGender = normalizeBamGender(st);
       const genderDisplay = rawGender === 'akhwat' ? 'Perempuan' : 'Laki-laki';
 
-      // Total BAM dihitung secara dinamis dari item BAM aktif Supabase sesuai gender calon murid!
-      const totalBam = getTotalBamCost(st);
+      // Total BAM awal dihitung secara dinamis dari item BAM aktif Supabase sesuai gender calon murid
+      const grossBam = getTotalBamCost(st);
+      // Terapkan potongan/diskon BAM jika ada
+      const discount = getStudentBamDiscount(bamDiscounts, st);
+      const { discountAmount, netBam: totalBam } = computeNetBamTotal(grossBam, discount);
 
       // Cari semua pembayaran BAM calon murid ini
       const studentPayments = bamPayments.filter(
@@ -680,6 +725,9 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
         fullName: st.fullName || 'Calon Murid',
         gender: genderDisplay,
         rawGender,
+        grossBam,
+        discount,
+        discountAmount,
         totalBam,
         amountPaid: paid,
         remaining,
@@ -697,7 +745,7 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
         allPayments: studentPayments,
       };
     });
-  }, [students, bamPayments, ikhwanItems, akhwatItems]);
+  }, [students, bamPayments, ikhwanItems, akhwatItems, bamDiscounts]);
 
   // Antrean Pembayaran BAM yang Menunggu Verifikasi Ketat Admin
   interface PendingBamVerificationItem {
@@ -1207,7 +1255,7 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
         bank_name: 'BSI',
         payment_date: summary.latestPaymentDate || new Date().toISOString().split('T')[0],
         status: (summary.status === 'Lunas' || summary.status === 'Diangsur') ? 'verified' : 'pending',
-        notes: `Pembayaran BAM (${summary.status}) - Saldo Sisa: Rp ${summary.remaining.toLocaleString('id-ID')}`,
+        notes: `Pembayaran BAM (${summary.status})${summary.discountAmount > 0 ? ` - Potongan ${getBamDiscountLabel(summary.discount)}: Rp ${summary.discountAmount.toLocaleString('id-ID')}` : ''} - Saldo Sisa: Rp ${summary.remaining.toLocaleString('id-ID')}`,
         verified_by: 'Bagian Administrasi Keuangan SPMB',
       },
       summary.student,
@@ -1327,7 +1375,10 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
       'No Pendaftaran': s.registrationNumber,
       'Nama Calon Murid': s.fullName,
       'Jenis Kelamin': s.gender,
-      'Total BAM': s.totalBam,
+      'Total BAM Awal': s.grossBam,
+      'Kategori Potongan': s.discount ? getBamDiscountLabel(s.discount) : '-',
+      'Nominal Potongan': s.discountAmount,
+      'Tagihan Bersih BAM': s.totalBam,
       'Sudah Dibayar': s.amountPaid,
       'Tunggakan': s.remaining,
       'Status': s.status,
@@ -1357,7 +1408,9 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
       'No_Pendaftaran': s.registrationNumber,
       'Nama': s.fullName,
       'Gender': s.gender,
-      'Total_BAM': `Rp ${s.totalBam.toLocaleString('id-ID')}`,
+      'BAM_Awal': `Rp ${s.grossBam.toLocaleString('id-ID')}`,
+      'Potongan': s.discountAmount > 0 ? `-Rp ${s.discountAmount.toLocaleString('id-ID')} (${getBamDiscountLabel(s.discount)})` : '-',
+      'Tagihan_Bersih': `Rp ${s.totalBam.toLocaleString('id-ID')}`,
       'Total_Dibayar': `Rp ${s.amountPaid.toLocaleString('id-ID')}`,
       'Tunggakan': s.remaining > 0 ? `Rp ${s.remaining.toLocaleString('id-ID')}` : 'Rp 0 (Lunas)',
       'Status': s.status,
@@ -1366,7 +1419,7 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
     generateReportPDF(
       `Laporan_Pembayaran_BAM_${cleanYear}`,
       data,
-      ['No. Urut', 'No_Pendaftaran', 'Nama', 'Gender', 'Total_BAM', 'Total_Dibayar', 'Tunggakan', 'Status'],
+      ['No. Urut', 'No_Pendaftaran', 'Nama', 'Gender', 'BAM_Awal', 'Potongan', 'Tagihan_Bersih', 'Total_Dibayar', 'Tunggakan', 'Status'],
       effectiveSchoolInfo
     );
   };
@@ -1652,6 +1705,9 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                 </p>
               </div>
               <div className="text-xs space-x-3 font-bold">
+                <span className="text-purple-700">
+                  Total Potongan: Rp {filteredStudentSummaries.reduce((a, c) => a + c.discountAmount, 0).toLocaleString('id-ID')}
+                </span>
                 <span className="text-emerald-700">
                   Total Terbayar: Rp {filteredStudentSummaries.reduce((a, c) => a + c.amountPaid, 0).toLocaleString('id-ID')}
                 </span>
@@ -1699,7 +1755,20 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                           </span>
                         </td>
                         <td className="p-3 font-semibold text-slate-700">
-                          Rp {s.totalBam.toLocaleString('id-ID')}
+                          <div>Rp {s.totalBam.toLocaleString('id-ID')}</div>
+                          {s.discountAmount > 0 && (
+                            <div className="mt-0.5 flex flex-col gap-0.5">
+                              <span className="text-[10px] text-slate-400 line-through font-normal">
+                                Rp {s.grossBam.toLocaleString('id-ID')}
+                              </span>
+                              <span className="inline-flex items-center gap-1 w-fit px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold">
+                                <Tag className="w-2.5 h-2.5 shrink-0" />
+                                <span>
+                                  {getBamDiscountLabel(s.discount)}: -Rp {s.discountAmount.toLocaleString('id-ID')}
+                                </span>
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 font-extrabold text-emerald-700">
                           Rp {s.amountPaid.toLocaleString('id-ID')}
@@ -1778,6 +1847,16 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>Rincian</span>
+                            </button>
+
+                            {/* Tombol Potongan / Diskon BAM */}
+                            <button
+                              onClick={() => setDiscountTargetStudent(s)}
+                              className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold rounded-lg transition-all text-xs flex items-center gap-1 cursor-pointer"
+                              title="Atur Potongan / Diskon BAM (Saudara / Melanjutkan / Lainnya)"
+                            >
+                              <Tag className="w-3.5 h-3.5" />
+                              <span>Diskon</span>
                             </button>
 
                             {/* Tombol Input Pembayaran */}
@@ -2609,6 +2688,8 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
             <BamInstallmentHistoryPanel
               records={selectedStudentSummary.allPayments}
               totalBamCost={selectedStudentSummary.totalBam}
+              grossBamCost={selectedStudentSummary.grossBam}
+              discount={selectedStudentSummary.discount}
               student={selectedStudentSummary.student}
               schoolInfo={effectiveSchoolInfo}
               title="Riwayat Angsuran / Cicilan BAM Calon Murid"
@@ -2631,8 +2712,24 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
 
             {/* RINGKASAN TOTAL BAM (SECTION L) */}
             <div className="bg-slate-900 text-white p-4 rounded-xl space-y-2 text-xs">
+              {selectedStudentSummary.discountAmount > 0 && (
+                <>
+                  <div className="flex justify-between items-center text-slate-400">
+                    <span>TOTAL BAM AWAL:</span>
+                    <span className="font-semibold line-through">
+                      Rp {selectedStudentSummary.grossBam.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-purple-300 font-bold">
+                    <span>POTONGAN / DISKON ({getBamDiscountLabel(selectedStudentSummary.discount)}):</span>
+                    <span>
+                      -Rp {selectedStudentSummary.discountAmount.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between items-center text-slate-300">
-                <span>TOTAL BAM:</span>
+                <span>{selectedStudentSummary.discountAmount > 0 ? 'TAGIHAN BERSIH BAM:' : 'TOTAL BAM:'}</span>
                 <span className="font-extrabold text-white text-sm">
                   Rp {selectedStudentSummary.totalBam.toLocaleString('id-ID')}
                 </span>
@@ -2665,7 +2762,14 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setDiscountTargetStudent(selectedStudentSummary)}
+                  className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer"
+                >
+                  <Tag className="w-4 h-4" />
+                  <span>Atur Diskon</span>
+                </button>
                 <button
                   onClick={() => {
                     handleOpenInputPayment(selectedStudentSummary);
@@ -2712,8 +2816,20 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl space-y-1 text-xs border border-slate-200">
+              {payingStudent.discountAmount > 0 && (
+                <>
+                  <div className="flex justify-between text-slate-500">
+                    <span>BAM Awal:</span>
+                    <span className="line-through">Rp {payingStudent.grossBam.toLocaleString('id-ID')}</span>
+                  </div>
+                  <div className="flex justify-between text-purple-700 font-semibold">
+                    <span>Potongan ({getBamDiscountLabel(payingStudent.discount)}):</span>
+                    <span>-Rp {payingStudent.discountAmount.toLocaleString('id-ID')}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between text-slate-600">
-                <span>Total Biaya BAM:</span>
+                <span>{payingStudent.discountAmount > 0 ? 'Tagihan Bersih BAM:' : 'Total Biaya BAM:'}</span>
                 <strong>Rp {payingStudent.totalBam.toLocaleString('id-ID')}</strong>
               </div>
               <div className="flex justify-between text-emerald-700">
@@ -3099,6 +3215,41 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL POTONGAN / DISKON BAM */}
+      <BamDiscountModal
+        isOpen={Boolean(discountTargetStudent)}
+        student={discountTargetStudent?.student || null}
+        grossBam={discountTargetStudent?.grossBam || 0}
+        paidAmount={discountTargetStudent?.amountPaid || 0}
+        currentDiscount={discountTargetStudent?.discount || null}
+        onClose={() => setDiscountTargetStudent(null)}
+        onSave={async (cfg) => {
+          if (!discountTargetStudent) return;
+          const target = discountTargetStudent;
+          const updated = await saveStudentBamDiscount(target.student, cfg);
+          setBamDiscounts(updated);
+          if (selectedStudentSummary?.student.id === target.student.id) {
+            const newDiscount = getStudentBamDiscount(updated, target.student);
+            const { discountAmount: newDiscAmt, netBam: newNet } = computeNetBamTotal(target.grossBam, newDiscount);
+            const newRem = calculateBamRemaining(newNet, target.amountPaid);
+            const newStatus = getBamPaymentStatus(newNet, target.amountPaid);
+            setSelectedStudentSummary({
+              ...selectedStudentSummary,
+              discount: newDiscount,
+              discountAmount: newDiscAmt,
+              totalBam: newNet,
+              remaining: newRem,
+              status: newStatus,
+            });
+          }
+          const label = cfg && cfg.category !== 'none' && cfg.amount > 0
+            ? `${getBamDiscountLabel(cfg)} (-Rp ${cfg.amount.toLocaleString('id-ID')})`
+            : 'Tanpa potongan';
+          setSaveSuccessMessage(`Potongan BAM untuk ${target.fullName} berhasil disimpan: ${label}.`);
+          setTimeout(() => setSaveSuccessMessage(null), 4000);
+        }}
+      />
 
       {/* PAYMENT PROOF MODAL */}
       <PaymentProofModal
