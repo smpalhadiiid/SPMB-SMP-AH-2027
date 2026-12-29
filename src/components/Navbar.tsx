@@ -81,6 +81,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           <a href="#keunggulan" className="hover:text-cyan-300 transition-colors">
             Keunggulan
           </a>
+          <a href="#ekstrakurikuler" className="hover:text-cyan-300 transition-colors">
+            Ekskul
+          </a>
           <a href="#brosur" className="hover:text-emerald-400 text-emerald-300 font-semibold transition-colors flex items-center gap-1">
             <span>Brosur</span>
           </a>
@@ -183,6 +186,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             </a>
             <a href="#keunggulan" onClick={() => setMobileMenuOpen(false)} className="py-1.5 hover:text-cyan-300">
               Keunggulan
+            </a>
+            <a href="#ekstrakurikuler" onClick={() => setMobileMenuOpen(false)} className="py-1.5 hover:text-cyan-300">
+              Kegiatan Ekstrakurikuler
             </a>
             <a href="#brosur" onClick={() => setMobileMenuOpen(false)} className="py-1.5 hover:text-emerald-400 text-emerald-300 font-semibold flex items-center gap-1.5">
               <span>Brosur SPMB (PDF & Gambar)</span>

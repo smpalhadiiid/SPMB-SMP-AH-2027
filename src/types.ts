@@ -436,6 +436,17 @@ export interface GasConfig {
   autoSync: boolean;
 }
 
+export interface ExtracurricularItem {
+  id: string;
+  name: string;
+  schedule: string;
+  imageUrl?: string;
+  category?: string;
+  instructor?: string;
+  description?: string;
+  isActive?: boolean;
+}
+
 export interface WebsiteConfig {
   heroTitle?: string;
   heroSubtitle?: string;
@@ -449,6 +460,8 @@ export interface WebsiteConfig {
   showCostSection?: boolean;
   showScheduleSection?: boolean;
   showFaqSection?: boolean;
+  showExtracurricularSection?: boolean;
+  extracurriculars?: ExtracurricularItem[];
   customWelcomeNotice?: string;
 }
 

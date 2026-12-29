@@ -10,6 +10,8 @@ import {
 import { SchoolLogo } from './SchoolLogo';
 import { RealtimeQuotaSection } from './landing/RealtimeQuotaSection';
 import { BrochureSection } from './landing/BrochureSection';
+import { ExtracurricularSection } from './ExtracurricularSection';
+import { DEFAULT_EXTRACURRICULARS } from '../data/initialData';
 import {
   downloadBrochureFile,
   downloadBrochureImage,
@@ -654,6 +656,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </div>
       </section>
+
+      {/* SEKSI KEGIATAN EKSTRAKURIKULER */}
+      {(websiteConfig?.showExtracurricularSection ?? true) && (
+        <ExtracurricularSection
+          items={
+            Array.isArray(websiteConfig?.extracurriculars)
+              ? websiteConfig.extracurriculars
+              : DEFAULT_EXTRACURRICULARS
+          }
+          schoolName={schoolInfo.name}
+        />
+      )}
 
       {/* SEKSI BROSUR RESMI SPMB (PDF DOWNLOAD & PREVIEW) */}
       {(websiteConfig?.showBrochureSection ?? true) && (

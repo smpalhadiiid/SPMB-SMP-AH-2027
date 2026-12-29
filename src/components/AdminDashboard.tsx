@@ -58,6 +58,8 @@ import { UserManagementSection } from './UserManagementSection';
 import { AccountSettingsSection } from './AccountSettingsSection';
 import { FilledClassesSection } from './FilledClassesSection';
 import { ClassPlacementSection } from './ClassPlacementSection';
+import { ExtracurricularManager } from './ExtracurricularManager';
+import { DEFAULT_EXTRACURRICULARS } from '../data/initialData';
 import { PaymentRepository } from '../repositories/PaymentRepository';
 import { generateUUID } from '../utils/uuid';
 import { StudentRepository } from '../repositories/StudentRepository';
@@ -5136,6 +5138,7 @@ Kunci: B`}
                   { key: 'showCostSection', label: 'Seksi Rincian Biaya SPMB', desc: 'Menampilkan rincian biaya masuk & SPP' },
                   { key: 'showScheduleSection', label: 'Seksi Jadwal Tes Seleksi', desc: 'Menampilkan jadwal gelombang tes diagnostik' },
                   { key: 'showFaqSection', label: 'Seksi FAQ & Tanya Jawab', desc: 'Menampilkan jawaban pertanyaan umum pendaftar' },
+                  { key: 'showExtracurricularSection', label: 'Seksi Kegiatan Ekstrakurikuler', desc: 'Menampilkan foto, nama & jadwal kegiatan ekskul' },
                 ].map((item) => {
                   const isChecked = (webForm as any)[item.key] ?? true;
                   return (
@@ -5165,6 +5168,27 @@ Kunci: B`}
                 })}
               </div>
             </div>
+
+            {/* Card 4: Kelola Kegiatan Ekstrakurikuler */}
+            <ExtracurricularManager
+              items={
+                Array.isArray(webForm.extracurriculars)
+                  ? webForm.extracurriculars
+                  : DEFAULT_EXTRACURRICULARS
+              }
+              onChange={(updatedList) =>
+                setWebForm((prev) => ({ ...prev, extracurriculars: updatedList }))
+              }
+              onSaveNow={(updatedList) => {
+                const nextConfig: WebsiteConfig = { ...webForm, extracurriculars: updatedList };
+                setWebForm(nextConfig);
+                if (onUpdateWebsiteConfig) {
+                  onUpdateWebsiteConfig(nextConfig);
+                }
+                setSaveWebSuccess('Kegiatan Ekstrakurikuler Berhasil Disimpan!');
+                setTimeout(() => setSaveWebSuccess(''), 4000);
+              }}
+            />
 
             {/* Save Button */}
             <div className="flex justify-end pt-2">

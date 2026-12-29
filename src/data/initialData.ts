@@ -1,4 +1,88 @@
-import { StudentData, ClassQuota, CostBreakdown, SchoolInfo, TestSchedule, GasConfig, WebsiteConfig, ExamQuestion, FormPaymentRecord, BamPaymentRecord } from '../types';
+import { StudentData, ClassQuota, CostBreakdown, SchoolInfo, TestSchedule, GasConfig, WebsiteConfig, ExamQuestion, FormPaymentRecord, BamPaymentRecord, ExtracurricularItem } from '../types';
+
+export const DEFAULT_EXTRACURRICULARS: ExtracurricularItem[] = [
+  {
+    id: 'ekskul-pramuka',
+    name: 'Pramuka SIT',
+    schedule: 'Sabtu, 07.30 - 09.30 WIB',
+    category: 'Kepanduan & Karakter',
+    description: 'Membentuk kemandirian, kedisiplinan, kepemimpinan, dan kerja sama santri melalui kegiatan kepanduan Islam.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-futsal',
+    name: 'Futsal',
+    schedule: 'Jumat, 15.30 - 17.00 WIB',
+    category: 'Olahraga',
+    description: 'Latihan teknik dasar, taktik tim, dan kebugaran jasmani dengan menjunjung tinggi sportivitas.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-panahan',
+    name: 'Panahan',
+    schedule: 'Sabtu, 09.30 - 11.00 WIB',
+    category: 'Olahraga Sunnah',
+    description: 'Olahraga sunnah untuk melatih fokus, ketenangan jiwa, konsentrasi, dan ketangkasan.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-kir',
+    name: 'Karya Ilmiah Remaja',
+    schedule: 'Kamis, 15.30 - 17.00 WIB',
+    category: 'Akademik & Sains',
+    description: 'Wadah eksplorasi sains, eksperimen laboratorium, penulisan ilmiah, dan persiapan lomba riset.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-basket',
+    name: 'Basket',
+    schedule: 'Rabu, 15.30 - 17.00 WIB',
+    category: 'Olahraga',
+    description: 'Pengembangan ketangkasan, koordinasi tim, dan daya tahan fisik melalui latihan bola basket terprogram.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-volly',
+    name: 'Bola Volly',
+    schedule: 'Selasa, 15.30 - 17.00 WIB',
+    category: 'Olahraga',
+    description: 'Melatih kekompakan, refleks, serta teknik servis, passing, dan smash secara bertahap.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-karate',
+    name: 'Karate',
+    schedule: 'Sabtu, 08.00 - 10.00 WIB',
+    category: 'Bela Diri',
+    description: 'Pembinaan bela diri untuk melatih kepercayaan diri, disiplin, ketahanan fisik, dan adab.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-english',
+    name: 'English Club',
+    schedule: 'Rabu, 15.30 - 16.45 WIB',
+    category: 'Bahasa',
+    description: 'Mengasah kemampuan speaking, listening, storytelling, dan vocabulary bahasa Inggris secara aktif.',
+    imageUrl: '',
+    isActive: true,
+  },
+  {
+    id: 'ekskul-desain',
+    name: 'Desain Grafis Digital',
+    schedule: 'Kamis, 15.30 - 17.00 WIB',
+    category: 'Teknologi & Kreativitas',
+    description: 'Belajar dasar desain visual, ilustrasi digital, poster edukasi, dan literasi kreatif modern.',
+    imageUrl: '',
+    isActive: true,
+  },
+];
 
 export const initialWebsiteConfig: WebsiteConfig = {
   heroTitle: 'Sistem Penerimaan Murid Baru (SPMB)',
@@ -13,6 +97,8 @@ export const initialWebsiteConfig: WebsiteConfig = {
   showCostSection: true,
   showScheduleSection: true,
   showFaqSection: true,
+  showExtracurricularSection: true,
+  extracurriculars: DEFAULT_EXTRACURRICULARS,
   customWelcomeNotice: 'Selamat datang di Portal SPMB Online SMP Al-Hadiid Cileungsi.',
 };
 
