@@ -314,12 +314,52 @@ const DATE_DB_COLUMNS = new Set([
   'first_day_date',
 ]);
 
+export const ALLOWED_STUDENT_DB_STATUSES = new Set<string>([
+  'draft',
+  'pending_payment',
+  'verifying_payment',
+  'filling_form',
+  'form_submitted',
+  'scheduled_test',
+  'test_completed',
+  'passed',
+  'passed_reserved',
+  'failed',
+  're_registration_paid',
+  're_registered',
+  'class_assigned',
+  'completed',
+]);
+
+/**
+ * Normalisasi status pendaftaran agar selalu mematuhi check constraint
+ * `students_status_check` pada tabel public.students Supabase.
+ * Status `form_verified` direpresentasikan di database sebagai
+ * `status = 'form_submitted'` + `form_payment_status = 'verified'`.
+ */
+export function normalizeStudentDbStatus(status?: string | null): string {
+  const norm = String(status || '').trim().toLowerCase();
+  if (!norm) return 'draft';
+  if (norm === 'form_verified' || norm === 'submitted' || norm === 'verified') {
+    return 'form_submitted';
+  }
+  if (norm === 'not_passed' || norm === 'rejected') {
+    return 'failed';
+  }
+  return ALLOWED_STUDENT_DB_STATUSES.has(norm) ? norm : 'draft';
+}
+
 export function mapStudentToRow(s: Partial<StudentData>): Record<string, any> {
   const row: Record<string, any> = {};
 
   if (s.id !== undefined) row.id = s.id;
   if (s.registrationNumber !== undefined) row.registration_number = s.registrationNumber;
-  if (s.status !== undefined) row.status = s.status;
+  if (s.status !== undefined) {
+    row.status = normalizeStudentDbStatus(s.status);
+    if (s.status === 'form_verified' && s.formPaymentStatus === undefined) {
+      row.form_payment_status = 'verified';
+    }
+  }
   if (s.userEmail !== undefined) row.user_email = s.userEmail.toLowerCase();
   if (s.fullName !== undefined) row.full_name = s.fullName;
   if (s.phone !== undefined) row.phone = s.phone;
@@ -940,6 +980,20 @@ export const StudentRepository = {
           const retryRes = await supabase.from('students').update(row).eq('id', id).select().maybeSingle();
           if (!retryRes.error && retryRes.data) {
             const mappedRetry = mapRowToStudent(retryRes.data);
+            mappedRetry.version = serverVersion + 1;
+            return { data: mappedRetry, error: null };
+          }
+        }
+        if (error.message && error.message.includes('students_status_check')) {
+          const fallbackStatus =
+            serverRecord.status && ALLOWED_STUDENT_DB_STATUSES.has(serverRecord.status)
+              ? serverRecord.status
+              : 'form_submitted';
+          console.warn(`[StudentRepository] Status '${row.status}' ditolak students_status_check. Mencoba ulang dengan '${fallbackStatus}'.`);
+          row.status = fallbackStatus;
+          const retryStatusRes = await supabase.from('students').update(row).eq('id', id).select().maybeSingle();
+          if (!retryStatusRes.error && retryStatusRes.data) {
+            const mappedRetry = mapRowToStudent(retryStatusRes.data);
             mappedRetry.version = serverVersion + 1;
             return { data: mappedRetry, error: null };
           }

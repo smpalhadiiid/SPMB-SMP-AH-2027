@@ -37,6 +37,8 @@ import {
   saveSchoolInfo,
 } from '../../utils/storage';
 import { PaymentRepository } from '../../repositories/PaymentRepository';
+import { BamInstallmentHistoryPanel } from './BamInstallmentHistoryPanel';
+import { AdminBamInstallmentRecapTable } from './AdminBamInstallmentRecapTable';
 import {
   BAM_CONFIG,
   DEFAULT_BAM_ITEMS_IKHWAN,
@@ -97,8 +99,9 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
   // 2. 'verification' (Antrean Verifikasi Pembayaran BAM Ketat)
   // 3. 'items'        (Kelola Item BAM Terpisah IKHWAN / AKHWAT)
   // 4. 'upload'       (Upload & Validasi Data BAM Baru)
+  // 5. 'installments' (Rekap Riwayat Angsuran/Cicilan BAM per Calon Murid)
   // -------------------------------------------------------------------
-  const [activeTopTab, setActiveTopTab] = useState<'payments' | 'verification' | 'items' | 'upload'>('payments');
+  const [activeTopTab, setActiveTopTab] = useState<'payments' | 'verification' | 'items' | 'upload' | 'installments'>('payments');
 
   // -------------------------------------------------------------------
   // 1. STATE ITEM BAM (IKHWAN & AKHWAT) DARI SUPABASE
@@ -572,6 +575,7 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
           studentName: p.studentName || 'Calon Murid',
           gender: p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
           paymentDate: p.paymentDate || new Date().toISOString().split('T')[0],
+          createdAt: p.createdAt,
           totalBamCost: p.amount || 0,
           amountPaid: p.amount || 0,
           installmentType: 'Lunas',
@@ -621,6 +625,7 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
     pendingProofUrl?: string;
     pendingPayments: BamPaymentRecord[];
     verifiedPayments: BamPaymentRecord[];
+    allPayments: BamPaymentRecord[];
   }
 
   const studentBamSummaries: StudentBamSummary[] = useMemo(() => {
@@ -689,6 +694,7 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
         pendingProofUrl,
         pendingPayments,
         verifiedPayments,
+        allPayments: studentPayments,
       };
     });
   }, [students, bamPayments, ikhwanItems, akhwatItems]);
@@ -1417,26 +1423,43 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
         </div>
       )}
 
-      {/* 4 TAB UTAMA NAVIGASI */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+      {/* 5 TAB UTAMA NAVIGASI */}
+      <div className="bg-white p-2 rounded-2xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
         <button
           onClick={() => setActiveTopTab('payments')}
-          className={`py-3 px-3 rounded-xl font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+          className={`py-3 px-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTopTab === 'payments'
               ? 'bg-slate-900 text-white shadow-md'
               : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
           }`}
         >
           <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="truncate">1. Daftar Pembayaran BAM</span>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-200 shrink-0">
+          <span className="truncate">1. Daftar Pembayaran</span>
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-200 shrink-0">
             {studentBamSummaries.length}
           </span>
         </button>
 
         <button
+          onClick={() => setActiveTopTab('installments')}
+          className={`py-3 px-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            activeTopTab === 'installments'
+              ? 'bg-emerald-700 text-white shadow-md'
+              : 'bg-emerald-50/70 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+          }`}
+        >
+          <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span className="truncate">2. Riwayat Angsuran</span>
+          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+            activeTopTab === 'installments' ? 'bg-emerald-900 text-emerald-100' : 'bg-emerald-200 text-emerald-900'
+          }`}>
+            {studentBamSummaries.filter(s => s.verifiedPayments.length > 0 || s.amountPaid > 0).length}
+          </span>
+        </button>
+
+        <button
           onClick={() => setActiveTopTab('verification')}
-          className={`py-3 px-3 rounded-xl font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer relative ${
+          className={`py-3 px-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer relative ${
             activeTopTab === 'verification'
               ? 'bg-amber-500 text-slate-950 shadow-md ring-2 ring-amber-400 font-black'
               : pendingVerificationCount > 0
@@ -1445,13 +1468,13 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
           }`}
         >
           <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
-          <span className="truncate">2. Antrean Verifikasi BAM</span>
+          <span className="truncate">3. Antrean Verifikasi</span>
           {pendingVerificationCount > 0 ? (
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-rose-600 text-white animate-pulse shrink-0">
-              {pendingVerificationCount} Menunggu
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white animate-pulse shrink-0">
+              {pendingVerificationCount}
             </span>
           ) : (
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
               0
             </span>
           )}
@@ -1459,29 +1482,29 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
 
         <button
           onClick={() => setActiveTopTab('items')}
-          className={`py-3 px-3 rounded-xl font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+          className={`py-3 px-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTopTab === 'items'
               ? 'bg-indigo-600 text-white shadow-md'
               : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
           }`}
         >
           <Layers className="w-4 h-4 text-indigo-300 shrink-0" />
-          <span className="truncate">3. Data Item BAM</span>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-800 text-indigo-100 shrink-0">
+          <span className="truncate">4. Data Item BAM</span>
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-800 text-indigo-100 shrink-0">
             {ikhwanItems.length + akhwatItems.length}
           </span>
         </button>
 
         <button
           onClick={() => setActiveTopTab('upload')}
-          className={`py-3 px-3 rounded-xl font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+          className={`py-3 px-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             activeTopTab === 'upload'
               ? 'bg-amber-600 text-white shadow-md'
               : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
           }`}
         >
           <Upload className="w-4 h-4 text-amber-300 shrink-0" />
-          <span className="truncate">4. Upload / Import Data</span>
+          <span className="truncate">5. Upload / Import</span>
         </button>
       </div>
 
@@ -1802,7 +1825,23 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* TAB 2: ANTREAN VERIFIKASI KETAT PEMBAYARAN BAM CALON MURID        */}
+      {/* TAB 2: REKAP RIWAYAT ANGSURAN / CICILAN BAM PER CALON MURID       */}
+      {/* ================================================================= */}
+      {activeTopTab === 'installments' && (
+        <AdminBamInstallmentRecapTable
+          rows={studentBamSummaries}
+          schoolInfo={effectiveSchoolInfo}
+          onSelectStudentDetail={(regNo, studentId) => {
+            const match = studentBamSummaries.find(
+              (s) => s.student.id === studentId || s.registrationNumber === regNo
+            );
+            if (match) setSelectedStudentSummary(match);
+          }}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: ANTREAN VERIFIKASI KETAT PEMBAYARAN BAM CALON MURID        */}
       {/* ================================================================= */}
       {activeTopTab === 'verification' && (
         <div className="space-y-6">
@@ -2565,6 +2604,30 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                 </table>
               </div>
             </div>
+
+            {/* RIWAYAT ANGSURAN / CICILAN BAM KRONOLOGIS */}
+            <BamInstallmentHistoryPanel
+              records={selectedStudentSummary.allPayments}
+              totalBamCost={selectedStudentSummary.totalBam}
+              student={selectedStudentSummary.student}
+              schoolInfo={effectiveSchoolInfo}
+              title="Riwayat Angsuran / Cicilan BAM Calon Murid"
+              compact
+              onPreviewProof={(entry) =>
+                setActiveProofData({
+                  url: entry.proofUrl,
+                  studentName: selectedStudentSummary.fullName,
+                  regNo: selectedStudentSummary.registrationNumber,
+                  paymentType: 'bam',
+                  amount: entry.amountPaid,
+                  status: entry.status,
+                  date: entry.paymentDate,
+                  notes: entry.notes,
+                  rejectionReason: entry.rejectionReason,
+                  gender: selectedStudentSummary.gender,
+                })
+              }
+            />
 
             {/* RINGKASAN TOTAL BAM (SECTION L) */}
             <div className="bg-slate-900 text-white p-4 rounded-xl space-y-2 text-xs">

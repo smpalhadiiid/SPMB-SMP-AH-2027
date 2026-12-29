@@ -63,6 +63,8 @@ import {
   getTotalBamCost,
   calculateBamRemaining,
 } from '../utils/bamPricing';
+import { BamInstallmentHistoryPanel } from './payment/BamInstallmentHistoryPanel';
+import { PaymentProofModal, ProofModalData } from './payment/PaymentProofModal';
 
 interface StudentDashboardProps {
   currentUser: UserAccount;
@@ -433,45 +435,60 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   // Real-time State & Lookup data pembayaran BAM yang telah diupload / diverifikasi oleh Admin
   const [allBamPayments, setAllBamPayments] = useState<any[]>(() => getStoredBamPayments());
+  const [historyProofModalData, setHistoryProofModalData] = useState<ProofModalData | null>(null);
 
   // Listen to BAM payments updates from Admin and Supabase
   useEffect(() => {
     let isMounted = true;
     const loadPayments = async () => {
-      // 1. Local storage
+      // 1. Local storage (cache sementara sebelum respons Supabase tiba)
       const local = getStoredBamPayments();
       if (isMounted && local && local.length > 0) {
         setAllBamPayments(local);
       }
-      // 2. Supabase payments repository
+      // 2. Supabase payments repository (Single Source of Truth)
       try {
         if (!studentData?.id) return;
         const res = await PaymentRepository.list({ studentId: studentData.id, paymentType: 'bam' });
-        if (isMounted && res.data && res.data.length > 0) {
+        if (isMounted && res.data) {
           const targetBamCost = getTotalBamCost(studentData);
           const mapped = res.data.map((p, idx) => ({
             id: p.id || `bam_${idx}`,
-            transactionNumber: p.receiptNumber || (p.id ? p.id.replace('pay_', 'TRX-BAM-').toUpperCase() : `TRX-BAM-${idx + 1000}`),
-            registrationNumber: p.registrationNumber,
+            transactionNumber: p.receiptNumber || (p.id ? `TRX-BAM-${p.id.slice(0, 8).toUpperCase()}` : `TRX-BAM-${idx + 1000}`),
+            receiptNumber: p.receiptNumber,
+            receiptIssuedAt: p.receiptIssuedAt,
+            registrationNumber: p.registrationNumber || studentData.registrationNumber,
             studentId: p.studentId,
-            studentName: p.studentName,
-            gender: (p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki'),
+            studentName: p.studentName || studentData.fullName,
+            gender: (p.gender === 'Perempuan' ? 'Perempuan' : (studentData.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki')),
             paymentDate: p.paymentDate || p.createdAt?.split('T')[0] || '',
+            createdAt: p.createdAt,
             totalBamCost: targetBamCost,
             amountPaid: Number(p.amount) || 0,
-            installmentType: Number(p.amount) >= targetBamCost ? 'Lunas' : (Number(p.amount) >= 4000000 ? 'Tahap 1 (DP)' : 'Cicilan 1'),
-            paymentStatus: (p.status === 'verified' && Number(p.amount) >= targetBamCost ? 'Lunas' : (Number(p.amount) > 0 ? 'Diangsur' : 'Belum Bayar')),
+            installmentType: Number(p.amount) >= targetBamCost ? 'Lunas' : 'Cicilan 1',
+            status: p.status,
+            verificationStatus: p.status,
+            verifiedAt: p.verifiedAt,
+            verifiedBy: p.verifiedBy,
+            rejectionReason: p.rejectionReason,
+            paymentStatus: p.status === 'verified'
+              ? (Number(p.amount) >= targetBamCost ? 'Lunas' : 'Diangsur')
+              : 'Belum Bayar',
             paymentMethod: p.paymentMethod || 'Transfer Bank',
-            totalPaidToDate: Number(p.amount) || 0,
-            remainingBalance: Math.max(0, targetBamCost - Number(p.amount || 0)),
+            totalPaidToDate: p.status === 'verified' ? (Number(p.amount) || 0) : 0,
+            remainingBalance: Math.max(0, targetBamCost - (p.status === 'verified' ? Number(p.amount || 0) : 0)),
             proofUrl: p.proofUrl,
             notes: p.notes,
           }));
+          // Gabungkan dengan record lokal milik siswa lain atau record baru yg belum ada ID-nya di server
+          const mappedIds = new Set(mapped.map(m => m.id));
           const combined = [...mapped];
           local.forEach((l: any) => {
-            if (!combined.some(c => c.id === l.id || (c.studentId === l.studentId && c.amountPaid === l.amountPaid && c.paymentDate === l.paymentDate))) {
-              combined.push(l);
-            }
+            if (!l || mappedIds.has(l.id)) return;
+            const belongsToCurrent = l.studentId === studentData.id || (studentData.registrationNumber && l.registrationNumber === studentData.registrationNumber);
+            // Untuk siswa aktif, prioritaskan data otoritatif Supabase (jangan hidupkan ulang record lokal lama jika server sudah mengembalikan data)
+            if (belongsToCurrent && mapped.length > 0) return;
+            combined.push(l);
           });
           setAllBamPayments(combined);
         }
@@ -4237,96 +4254,34 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
             ) : null}
 
-            {/* TABEL RINCIAN RIWAYAT ANGSURAN & TRANSAKSI REAL DARI MENU ADMIN */}
-            {matchingBamPayments.length > 0 && (
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-xs">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-indigo-600" />
-                    <span className="text-xs font-bold text-slate-800">
-                      Riwayat Pembayaran & Angsuran BAM Real (Tercatat di Menu Admin)
-                    </span>
-                  </div>
-                  <span className="text-[11px] bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded">
-                    {matchingBamPayments.length} Transaksi Tercatat
-                  </span>
-                </div>
+            {/* RIWAYAT ANGSURAN / CICILAN PEMBAYARAN BAM (KRONOLOGIS, PROGRES, FILTER, TIMELINE, CETAK & PDF) */}
+            <BamInstallmentHistoryPanel
+              records={allStudentBamPayments}
+              totalBamCost={totalBamCost}
+              student={studentData}
+              schoolInfo={schoolInfo}
+              title="Riwayat Angsuran / Cicilan Pembayaran BAM"
+              onPreviewProof={(entry) =>
+                setHistoryProofModalData({
+                  url: entry.proofUrl,
+                  studentName: studentData.fullName || 'Calon Murid',
+                  regNo: studentData.registrationNumber,
+                  paymentType: 'bam',
+                  amount: entry.amountPaid,
+                  status: entry.status,
+                  date: entry.paymentDate,
+                  notes: entry.notes,
+                  rejectionReason: entry.rejectionReason,
+                  gender: studentData.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
+                })
+              }
+            />
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
-                      <tr>
-                        <th className="px-3 py-2">No. Transaksi</th>
-                        <th className="px-3 py-2">Tanggal</th>
-                        <th className="px-3 py-2">Nominal Dibayar</th>
-                        <th className="px-3 py-2">Keterangan / Tanda</th>
-                        <th className="px-3 py-2">Metode</th>
-                        <th className="px-3 py-2">Catatan Admin</th>
-                        <th className="px-3 py-2 text-center">Kuitansi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {matchingBamPayments.map((p: any, idx: number) => (
-                        <tr key={p.id || idx} className="hover:bg-slate-50/60 transition-colors">
-                          <td className="px-3 py-2.5 font-mono font-bold text-slate-800 text-[11px]">
-                            {p.transactionNumber || `TRX-BAM-${idx + 1}`}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600 text-[11px]">
-                            {p.paymentDate || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 font-mono font-bold text-emerald-700">
-                            Rp {(Number(p.amountPaid) || 0).toLocaleString('id-ID')}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            {isLunas || p.paymentStatus === 'Lunas' || p.paymentStatus === 'LUNAS' || p.installmentType === 'Lunas' ? (
-                              <span className="inline-flex items-center gap-1 bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                                <span>⭐</span>
-                                <span>Lunas (Bintang Hijau)</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-900 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                                <span>👍</span>
-                                <span>Diangsur (Jempol Kuning)</span>
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600 text-[11px]">
-                            {p.paymentMethod || 'Transfer Bank'}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-500 text-[11px] max-w-[180px] truncate">
-                            {p.notes || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                generatePaymentReceiptPDF(
-                                  {
-                                    id: p.transactionNumber || p.id,
-                                    amount: Number(p.amountPaid) || currentPaidAmount,
-                                    payment_type: 'daftar_ulang',
-                                    payment_date: p.paymentDate || new Date().toISOString(),
-                                    payment_method: p.paymentMethod || 'Transfer Bank Syariah Indonesia (BSI)',
-                                    status: 'verified',
-                                    verified_by: 'Panitia Keuangan SPMB',
-                                  },
-                                  studentData,
-                                  schoolInfo
-                                );
-                              }}
-                              className="px-2 py-1 bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200 text-slate-700 rounded text-[10px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Kuitansi</span>
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
+            <PaymentProofModal
+              isOpen={Boolean(historyProofModalData)}
+              onClose={() => setHistoryProofModalData(null)}
+              data={historyProofModalData}
+            />
 
             {!(studentData.status === 'passed' || studentData.status === 're_registration_paid' || studentData.status === 're_registered' || studentData.status === 'class_assigned' || studentData.status === 'completed' || isAngsuran || isLunas) ? (
               <div className="bg-amber-50/80 border-2 border-amber-200 rounded-2xl p-8 text-center space-y-5 max-w-2xl mx-auto my-6 shadow-sm">
@@ -4922,7 +4877,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               generatePaymentReceiptPDF(
                                 {
                                   id: `PAY-BAM-${studentData.registrationNumber || studentData.id}`,
-                                  amount: studentData.initialPaymentAmount || 11000000,
+                                  amount: currentPaidAmount || studentData.initialPaymentAmount || totalBamCost,
                                   payment_type: 'daftar_ulang',
                                   payment_date: studentData.initialPaymentDate || new Date().toISOString(),
                                   payment_method: 'Transfer Bank Syariah Indonesia (BSI)',

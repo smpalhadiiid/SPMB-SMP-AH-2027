@@ -246,7 +246,12 @@ export const EditStudentModal: React.FC<EditStudentModalProps> = ({
 
         entryPath: entryPath || 'Reguler',
         selectedProgram: selectedProgram || 'Reguler',
-        status: status || student.status,
+        status: (status === 'form_verified' ? 'form_submitted' : (status || student.status)),
+        ...(status === 'form_verified' ? {
+          isFormVerified: true,
+          isFormVerifiedByAdmin: true,
+          formPaymentStatus: 'verified' as const,
+        } : {}),
 
         photoUrl: photoUrl || undefined,
         kkUrl: kkUrl || undefined,

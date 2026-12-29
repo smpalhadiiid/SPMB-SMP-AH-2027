@@ -829,6 +829,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const targetStudent = students.find(s => s.id === studentId);
     if (!targetStudent) return;
 
+    const earlyStatuses = new Set(['draft', 'pending_payment', 'verifying_payment', 'filling_form', 'form_verified']);
+    const resolveVerifiedStatus = (currentStatus: StudentData['status'], verified: boolean): StudentData['status'] => {
+      if (verified) {
+        return earlyStatuses.has(currentStatus) ? 'form_submitted' : currentStatus;
+      }
+      return currentStatus === 'form_verified' ? 'form_submitted' : currentStatus;
+    };
+
     const updated = students.map(s => {
       if (s.id === studentId) {
         return {
@@ -836,9 +844,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           formPaymentStatus: isVerified ? ('verified' as const) : ('rejected' as const),
           isFormVerified: isVerified,
           isFormVerifiedByAdmin: isVerified,
-          status: isVerified
-            ? ('form_verified' as const)
-            : (s.status === 'form_verified' ? ('form_submitted' as const) : s.status),
+          status: resolveVerifiedStatus(s.status, isVerified),
         };
       }
       return s;
@@ -870,7 +876,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         formPaymentStatus: isVerified ? ('verified' as const) : ('rejected' as const),
         isFormVerified: isVerified,
         isFormVerifiedByAdmin: isVerified,
-        status: isVerified ? ('form_verified' as const) : (prev.status === 'form_verified' ? ('form_submitted' as const) : prev.status),
+        status: resolveVerifiedStatus(prev.status, isVerified),
       } : null);
     }
 
@@ -1153,7 +1159,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const updated = students.map(s => ({
       ...s,
       isTestActive: activate,
-      status: activate && s.status === 'form_verified' ? ('scheduled_test' as const) : s.status,
+      status: activate && s.status === 'form_verified'
+        ? ('scheduled_test' as const)
+        : (s.status === 'form_verified' ? ('form_submitted' as const) : s.status),
     }));
     onUpdateStudents(updated);
     alert(activate ? `🔓 Ujian Online berhasil DIAKTIFKAN untuk ${count} calon murid!` : `🔒 Akses Ujian Online telah DITUTUP.`);

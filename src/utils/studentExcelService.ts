@@ -228,9 +228,14 @@ export async function parseStudentsFromExcel(
     // ID Unik Siswa
     const studentId = `std_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-    // Normalisasi Status Pendaftaran
+    // Normalisasi Status Pendaftaran agar sesuai check constraint public.students
     let admissionStatus = (statusRaw.toLowerCase() as any) || 'form_submitted';
-    if (!['draft', 'pending_payment', 'verifying_payment', 'filling_form', 'form_submitted', 'form_verified', 'scheduled_test', 'test_completed', 'passed', 'class_assigned'].includes(admissionStatus)) {
+    if (admissionStatus === 'form_verified' || admissionStatus === 'submitted' || admissionStatus === 'verified') {
+      admissionStatus = 'form_submitted';
+    } else if (admissionStatus === 'not_passed' || admissionStatus === 'rejected') {
+      admissionStatus = 'failed';
+    }
+    if (!['draft', 'pending_payment', 'verifying_payment', 'filling_form', 'form_submitted', 'scheduled_test', 'test_completed', 'passed', 'passed_reserved', 'failed', 're_registration_paid', 're_registered', 'class_assigned', 'completed'].includes(admissionStatus)) {
       admissionStatus = 'form_submitted';
     }
 
