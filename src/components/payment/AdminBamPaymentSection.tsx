@@ -41,6 +41,7 @@ import { PaymentRepository } from '../../repositories/PaymentRepository';
 import { BamInstallmentHistoryPanel } from './BamInstallmentHistoryPanel';
 import { AdminBamInstallmentRecapTable } from './AdminBamInstallmentRecapTable';
 import { BamDiscountModal } from './BamDiscountModal';
+import { EditBamPaymentModal, EditBamPaymentPayload } from './EditBamPaymentModal';
 import {
   BAM_DISCOUNT_STORAGE_KEY,
   BAM_DISCOUNT_UPDATED_EVENT,
@@ -128,6 +129,10 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
     getStoredBamDiscounts()
   );
   const [discountTargetStudent, setDiscountTargetStudent] = useState<StudentBamSummary | null>(null);
+  const [editPaymentTarget, setEditPaymentTarget] = useState<{
+    summary: StudentBamSummary;
+    recordId?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -1365,6 +1370,230 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
     }
   };
 
+  // Helper: hitung ulang ringkasan pembayaran siswa setelah edit / hapus transaksi
+  const syncStudentAfterPaymentChange = async (
+    target: StudentBamSummary,
+    nextRecords: BamPaymentRecord[],
+    overrideLegacy?: {
+      amount: number;
+      date: string;
+      status: 'verified' | 'pending' | 'rejected' | 'unpaid';
+      notes: string;
+    }
+  ) => {
+    const isSameStudent = (p: BamPaymentRecord) =>
+      p.studentId === target.student.id ||
+      p.registrationNumber === target.registrationNumber ||
+      (target.fullName && p.studentName && p.studentName.toLowerCase() === target.fullName.toLowerCase());
+
+    const studentRecords = nextRecords.filter(isSameStudent);
+    const verifiedRecords = studentRecords.filter((p) => {
+      if (p.status === 'pending' || p.verificationStatus === 'pending') return false;
+      if (p.status === 'rejected' || p.verificationStatus === 'rejected') return false;
+      return true;
+    });
+    const pendingRecords = studentRecords.filter(
+      (p) => p.status === 'pending' || p.verificationStatus === 'pending'
+    );
+    const rejectedRecords = studentRecords.filter(
+      (p) => p.status === 'rejected' || p.verificationStatus === 'rejected'
+    );
+
+    const newTotalPaid = overrideLegacy
+      ? overrideLegacy.status === 'verified'
+        ? overrideLegacy.amount
+        : 0
+      : verifiedRecords.reduce((acc, p) => acc + (Number(p.amountPaid) || 0), 0);
+
+    const newRemaining = calculateBamRemaining(target.totalBam, newTotalPaid);
+    const newBamStatus = getBamPaymentStatus(target.totalBam, newTotalPaid);
+
+    const newInitialPaymentStatus: 'verified' | 'pending' | 'rejected' | 'unpaid' = overrideLegacy
+      ? overrideLegacy.status
+      : verifiedRecords.length > 0
+      ? 'verified'
+      : pendingRecords.length > 0
+      ? 'pending'
+      : rejectedRecords.length > 0
+      ? 'rejected'
+      : 'unpaid';
+
+    const latestVerifiedDate = [...verifiedRecords]
+      .sort((a, b) => (b.paymentDate || b.createdAt || '').localeCompare(a.paymentDate || a.createdAt || ''))[0]
+      ?.paymentDate;
+
+    const newInitialPaymentDate = overrideLegacy
+      ? overrideLegacy.date
+      : latestVerifiedDate || studentRecords[0]?.paymentDate || '';
+
+    const newInitialPaymentNotes = overrideLegacy
+      ? overrideLegacy.notes
+      : verifiedRecords[0]?.notes || studentRecords[0]?.notes || '';
+
+    const nextStudentAdmissionStatus =
+      newTotalPaid >= target.totalBam && target.totalBam > 0
+        ? ('re_registered' as const)
+        : newTotalPaid > 0
+        ? ('re_registration_paid' as const)
+        : target.student.status === 're_registered' || target.student.status === 're_registration_paid'
+        ? ('passed' as const)
+        : target.student.status;
+
+    const updatedStudents = students.map((s) => {
+      if (s.id !== target.student.id) return s;
+      return {
+        ...s,
+        initialPaymentAmount: newTotalPaid,
+        initialPaymentDate: newInitialPaymentDate || undefined,
+        initialPaymentStatus: newInitialPaymentStatus,
+        initialPaymentNotes: newInitialPaymentNotes || undefined,
+        status: nextStudentAdmissionStatus,
+      };
+    });
+
+    await onUpdateStudents(updatedStudents);
+
+    if (selectedStudentSummary?.student.id === target.student.id) {
+      const updatedStObj = updatedStudents.find((s) => s.id === target.student.id) || target.student;
+      setSelectedStudentSummary({
+        ...selectedStudentSummary,
+        student: updatedStObj,
+        amountPaid: newTotalPaid,
+        remaining: newRemaining,
+        status: newBamStatus,
+        latestPaymentDate: latestVerifiedDate || undefined,
+        notes: newInitialPaymentNotes || undefined,
+        matchingPayments: verifiedRecords,
+        verifiedPayments: verifiedRecords,
+        pendingPayments: pendingRecords,
+        allPayments: studentRecords,
+        hasPendingVerification: pendingRecords.length > 0,
+        pendingAmount: pendingRecords[0]?.amountPaid || 0,
+      });
+    }
+
+    return { newTotalPaid, newRemaining, newBamStatus };
+  };
+
+  // Simpan hasil edit pembayaran BAM (ke Supabase + state lokal + profil siswa)
+  const handleSaveEditedBamPayment = async (payload: EditBamPaymentPayload) => {
+    const target = editPaymentTarget?.summary;
+    if (!target) return;
+
+    if (payload.isLegacyStudentField) {
+      const { newTotalPaid, newBamStatus } = await syncStudentAfterPaymentChange(
+        target,
+        bamPayments,
+        {
+          amount: payload.amount,
+          date: payload.paymentDate,
+          status: payload.status,
+          notes: payload.notes,
+        }
+      );
+      setSaveSuccessMessage(
+        `Data pembayaran BAM ${target.fullName} berhasil diperbarui menjadi Rp ${newTotalPaid.toLocaleString('id-ID')} (${newBamStatus}).`
+      );
+      setTimeout(() => setSaveSuccessMessage(null), 4000);
+      return;
+    }
+
+    const { error: updErr } = await PaymentRepository.update(payload.paymentId, {
+      amount: payload.amount,
+      paymentDate: payload.paymentDate,
+      paymentMethod: payload.paymentMethod,
+      bankName: payload.paymentMethod.includes('BSI')
+        ? 'BSI'
+        : payload.paymentMethod.includes('Mandiri')
+        ? 'Mandiri'
+        : 'Kasir Sekolah',
+      status: payload.status,
+      notes: payload.notes,
+      rejectionReason: payload.rejectionReason,
+      verifiedBy: payload.status === 'verified' ? 'Panitia Keuangan SPMB' : undefined,
+      verifiedAt: payload.status === 'verified' ? new Date().toISOString() : undefined,
+    });
+
+    if (updErr) {
+      throw updErr;
+    }
+
+    const updatedRecords = bamPayments.map((rec) => {
+      if (rec.id !== payload.paymentId) return rec;
+      return {
+        ...rec,
+        amountPaid: payload.amount,
+        paymentDate: payload.paymentDate,
+        paymentMethod: payload.paymentMethod,
+        status: payload.status,
+        verificationStatus: payload.status,
+        notes: payload.notes,
+        rejectionReason: payload.rejectionReason,
+      };
+    });
+
+    // Hitung ulang totalPaid & status siswa agar konsisten di semua tabel
+    const { newTotalPaid, newRemaining, newBamStatus } = await syncStudentAfterPaymentChange(
+      target,
+      updatedRecords
+    );
+
+    const finalizedRecords = updatedRecords.map((rec) => {
+      if (rec.id !== payload.paymentId) return rec;
+      return {
+        ...rec,
+        paymentStatus: newBamStatus,
+        totalPaidToDate: newTotalPaid,
+        remainingBalance: newRemaining,
+      };
+    });
+
+    setBamPayments(finalizedRecords);
+    saveBamPayments(finalizedRecords);
+
+    setSaveSuccessMessage(
+      `Pembayaran BAM ${target.fullName} berhasil diperbarui: Rp ${payload.amount.toLocaleString('id-ID')} (Total: Rp ${newTotalPaid.toLocaleString('id-ID')} • ${newBamStatus}).`
+    );
+    setTimeout(() => setSaveSuccessMessage(null), 4000);
+  };
+
+  // Hapus transaksi pembayaran salah input (Supabase + state lokal + rekalkulasi siswa)
+  const handleDeleteBamPayment = async (paymentId: string, isLegacyStudentField: boolean) => {
+    const target = editPaymentTarget?.summary;
+    if (!target) return;
+
+    if (isLegacyStudentField) {
+      await syncStudentAfterPaymentChange(target, bamPayments, {
+        amount: 0,
+        date: '',
+        status: 'unpaid',
+        notes: '',
+      });
+      setSaveSuccessMessage(`Nominal pembayaran BAM ${target.fullName} berhasil direset.`);
+      setTimeout(() => setSaveSuccessMessage(null), 4000);
+      return;
+    }
+
+    const { success, error: delErr } = await PaymentRepository.remove(paymentId);
+    if (!success || delErr) {
+      throw delErr || new Error('Gagal menghapus transaksi pembayaran dari database.');
+    }
+
+    const updatedRecords = bamPayments.filter((rec) => rec.id !== paymentId);
+    setBamPayments(updatedRecords);
+    saveBamPayments(updatedRecords);
+
+    const { newTotalPaid, newBamStatus } = await syncStudentAfterPaymentChange(
+      target,
+      updatedRecords
+    );
+
+    setSaveSuccessMessage(
+      `Transaksi salah input untuk ${target.fullName} berhasil dihapus. Total baru: Rp ${newTotalPaid.toLocaleString('id-ID')} (${newBamStatus}).`
+    );
+    setTimeout(() => setSaveSuccessMessage(null), 4000);
+  };
+
   // Export Excel Pembayaran BAM (Filter Aware)
   const handleExportBamExcel = () => {
     const cleanYear = effectiveSchoolInfo.academicYear.replace('/', '-');
@@ -1868,6 +2097,18 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                               <DollarSign className="w-3.5 h-3.5" />
                               <span>Bayar</span>
                             </button>
+
+                            {/* Tombol Edit Pembayaran (perbaiki salah input) */}
+                            {(s.allPayments.length > 0 || (s.student.initialPaymentAmount || 0) > 0) && (
+                              <button
+                                onClick={() => setEditPaymentTarget({ summary: s })}
+                                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold rounded-lg transition-all text-xs flex items-center gap-1 cursor-pointer"
+                                title="Edit / Perbaiki Transaksi Pembayaran BAM"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                            )}
 
                             {/* Tombol Cetak Surat Keterangan Tunggakan BAM (Section S) */}
                             {s.remaining > 0 && (
@@ -2708,6 +2949,12 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                   gender: selectedStudentSummary.gender,
                 })
               }
+              onEditEntry={(entry) =>
+                setEditPaymentTarget({
+                  summary: selectedStudentSummary,
+                  recordId: entry.id,
+                })
+              }
             />
 
             {/* RINGKASAN TOTAL BAM (SECTION L) */}
@@ -2770,6 +3017,15 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
                   <Tag className="w-4 h-4" />
                   <span>Atur Diskon</span>
                 </button>
+                {(selectedStudentSummary.allPayments.length > 0 || (selectedStudentSummary.student.initialPaymentAmount || 0) > 0) && (
+                  <button
+                    onClick={() => setEditPaymentTarget({ summary: selectedStudentSummary })}
+                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                    <span>Edit Pembayaran</span>
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     handleOpenInputPayment(selectedStudentSummary);
@@ -3248,6 +3504,26 @@ export const AdminBamPaymentSection: React.FC<AdminBamPaymentSectionProps> = ({
             : 'Tanpa potongan';
           setSaveSuccessMessage(`Potongan BAM untuk ${target.fullName} berhasil disimpan: ${label}.`);
           setTimeout(() => setSaveSuccessMessage(null), 4000);
+        }}
+      />
+
+      {/* MODAL EDIT / PERBAIKI PEMBAYARAN BAM */}
+      <EditBamPaymentModal
+        isOpen={Boolean(editPaymentTarget)}
+        student={editPaymentTarget?.summary.student || null}
+        grossBam={editPaymentTarget?.summary.grossBam || 0}
+        discount={editPaymentTarget?.summary.discount || null}
+        totalBam={editPaymentTarget?.summary.totalBam || 0}
+        currentTotalPaid={editPaymentTarget?.summary.amountPaid || 0}
+        records={editPaymentTarget?.summary.allPayments || []}
+        initialRecordId={editPaymentTarget?.recordId || null}
+        onClose={() => setEditPaymentTarget(null)}
+        onSave={handleSaveEditedBamPayment}
+        onDelete={handleDeleteBamPayment}
+        onOpenNewPayment={() => {
+          if (editPaymentTarget?.summary) {
+            handleOpenInputPayment(editPaymentTarget.summary);
+          }
         }}
       />
 

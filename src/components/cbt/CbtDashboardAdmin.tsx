@@ -9,6 +9,7 @@ import {
   CbtAnswerStats,
 } from '../../services/cbtSupabaseService';
 import { CbtAnswerReviewModal } from './CbtAnswerReviewModal';
+import { supabase } from '../../utils/supabaseClient';
 import { exportToExcel } from '../../utils/excelExporter';
 import {
   Users, BookOpen, Calendar, Clock, CheckCircle2, Award,
@@ -83,13 +84,35 @@ export const CbtDashboardAdmin: React.FC<CbtDashboardAdminProps> = ({ students, 
   useEffect(() => {
     loadDashboardData();
 
-    // Listen to real-time cbt_hasil_updated event
+    // Listen to local update events
     const handleUpdated = () => {
       loadDashboardData();
     };
     window.addEventListener('cbt_hasil_updated', handleUpdated);
+    window.addEventListener('cbt_exam_reset', handleUpdated);
+    window.addEventListener('cbt_monitoring_updated', handleUpdated);
+    window.addEventListener('spmb_student_updated', handleUpdated);
+
+    // Subscribe to Supabase Realtime agar jumlah Sudah Selesai & Dinilai selalu sinkron
+    const channel = supabase
+      .channel('cbt_dashboard_hasil_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hasil_ujian' }, () => {
+        loadDashboardData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
+        loadDashboardData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'log_ujian' }, () => {
+        loadDashboardData();
+      })
+      .subscribe();
+
     return () => {
       window.removeEventListener('cbt_hasil_updated', handleUpdated);
+      window.removeEventListener('cbt_exam_reset', handleUpdated);
+      window.removeEventListener('cbt_monitoring_updated', handleUpdated);
+      window.removeEventListener('spmb_student_updated', handleUpdated);
+      supabase.removeChannel(channel);
     };
   }, [students.length]);
 

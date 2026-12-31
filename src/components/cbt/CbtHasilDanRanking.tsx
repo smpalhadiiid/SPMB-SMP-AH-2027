@@ -3,6 +3,7 @@ import { StudentData, CbtHasilUjian } from '../../types';
 import { getCbtHasilUjian, getCbtUjian } from '../../utils/cbtStorage';
 import {
   fetchMergedCbtResults,
+  fetchCbtFinishedCountSupabase,
   fetchAllAnswerStatsSupabase,
   fetchUjianSupabase,
   resolvePassingGrade,
@@ -11,6 +12,7 @@ import {
   resetUjianPesertaCbtSupabase,
   CbtAnswerStats,
 } from '../../services/cbtSupabaseService';
+import { supabase } from '../../utils/supabaseClient';
 import { CbtAnswerReviewModal } from './CbtAnswerReviewModal';
 import { exportToExcel } from '../../utils/excelExporter';
 import {
@@ -48,6 +50,7 @@ export const CbtHasilDanRanking: React.FC<CbtHasilDanRankingProps> = ({ students
   const [answerStatsMap, setAnswerStatsMap] = useState<Record<string, CbtAnswerStats>>({});
   const [selectedHasilForReview, setSelectedHasilForReview] = useState<CbtHasilUjian | null>(null);
   const [passingGrade, setPassingGrade] = useState<number>(() => resolvePassingGrade(getCbtUjian()));
+  const [totalSelesaiUjian, setTotalSelesaiUjian] = useState<number>(0);
 
   const studentMap = new Map<string, StudentData>(students.map((s) => [s.id, s]));
 
@@ -55,13 +58,15 @@ export const CbtHasilDanRanking: React.FC<CbtHasilDanRankingProps> = ({ students
   const loadData = async (isManual = false) => {
     if (isManual) setIsLoading(true);
     try {
-      const [merged, stats, ujianList] = await Promise.all([
+      const [merged, stats, ujianList, finishedCount] = await Promise.all([
         fetchMergedCbtResults(students),
         fetchAllAnswerStatsSupabase(),
         fetchUjianSupabase(),
+        fetchCbtFinishedCountSupabase(students),
       ]);
       setPassingGrade(resolvePassingGrade(ujianList));
       setHasilList(merged);
+      setTotalSelesaiUjian(Math.max(finishedCount, merged.length));
       setAnswerStatsMap(stats);
       setLastRefreshedAt(new Date());
     } catch (err) {
@@ -74,15 +79,37 @@ export const CbtHasilDanRanking: React.FC<CbtHasilDanRankingProps> = ({ students
   useEffect(() => {
     loadData();
 
-    // Listen to real-time update event when scores are modified or deleted
+    // Listen to local update events when scores/exams are modified, reset, or deleted
     const handleHasilUpdated = () => {
       loadData();
     };
     window.addEventListener('cbt_hasil_updated', handleHasilUpdated);
+    window.addEventListener('cbt_exam_reset', handleHasilUpdated);
+    window.addEventListener('cbt_monitoring_updated', handleHasilUpdated);
+    window.addEventListener('spmb_student_updated', handleHasilUpdated);
+
+    // Subscribe to Supabase Realtime agar Total Peserta Dinilai otomatis mengikuti peserta selesai ujian
+    const channel = supabase
+      .channel(`cbt_hasil_sync_${mode}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hasil_ujian' }, () => {
+        loadData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
+        loadData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'log_ujian' }, () => {
+        loadData();
+      })
+      .subscribe();
+
     return () => {
       window.removeEventListener('cbt_hasil_updated', handleHasilUpdated);
+      window.removeEventListener('cbt_exam_reset', handleHasilUpdated);
+      window.removeEventListener('cbt_monitoring_updated', handleHasilUpdated);
+      window.removeEventListener('spmb_student_updated', handleHasilUpdated);
+      supabase.removeChannel(channel);
     };
-  }, [students.length]);
+  }, [students.length, mode]);
 
   const filteredHasil = hasilList.filter((h) => {
     const std = studentMap.get(h.pesertaId);
@@ -154,6 +181,7 @@ export const CbtHasilDanRanking: React.FC<CbtHasilDanRankingProps> = ({ students
           ranking: index + 1,
         }));
       });
+      setTotalSelesaiUjian((prev) => Math.max(0, prev - 1));
       setToastMessage(`Data nilai ujian "${studentName}" berhasil dihapus.`);
       setTimeout(() => setToastMessage(''), 4000);
       setSelectedHasilToDelete(null);
@@ -171,6 +199,7 @@ export const CbtHasilDanRanking: React.FC<CbtHasilDanRankingProps> = ({ students
     try {
       await deleteAllHasilUjianSupabase();
       setHasilList([]);
+      setTotalSelesaiUjian(0);
       setToastMessage('Seluruh data nilai ujian CBT berhasil dihapus.');
       setTimeout(() => setToastMessage(''), 4000);
       setShowDeleteAllModal(false);
@@ -301,8 +330,16 @@ export const CbtHasilDanRanking: React.FC<CbtHasilDanRankingProps> = ({ students
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
           <div className="text-[10px] font-bold text-slate-500 uppercase">Total Peserta Dinilai</div>
-          <div className="text-2xl font-black text-slate-900 mt-0.5">{hasilList.length}</div>
-          <div className="text-[10px] text-blue-600 font-semibold">Telah Dinilai</div>
+          <div className="text-2xl font-black text-slate-900 mt-0.5 tabular-nums">{hasilList.length}</div>
+          <div
+            className={`text-[10px] font-semibold ${
+              totalSelesaiUjian > hasilList.length ? 'text-amber-700' : 'text-blue-600'
+            }`}
+          >
+            {totalSelesaiUjian > hasilList.length
+              ? `Dari ${totalSelesaiUjian} peserta selesai ujian`
+              : `${totalSelesaiUjian} Peserta Selesai Ujian`}
+          </div>
         </div>
 
         <div className="bg-emerald-50/60 p-4 rounded-2xl border border-emerald-200/80">

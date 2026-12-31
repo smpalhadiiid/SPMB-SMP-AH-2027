@@ -1175,48 +1175,119 @@ export async function deleteAllHasilUjianSupabase(): Promise<boolean> {
  * Mengambil dan menggabungkan data hasil ujian dan ranking dari Supabase (SSOT),
  * diperkaya dengan nama calon murid, nomor pendaftaran, dan kalkulasi peringkat ranking.
  */
+export async function fetchCbtFinishedCountSupabase(passedStudents?: StudentData[]): Promise<number> {
+  try {
+    const [{ data: dbHasil }, { data: dbStudents }, { data: dbLogs }] = await Promise.all([
+      supabase.from('hasil_ujian').select('peserta_id'),
+      supabase
+        .from('students')
+        .select('id, status, test_submitted, final_score, diagnostic_score, general_score, religious_score'),
+      supabase.from('log_ujian').select('peserta_id, is_submitted').eq('is_submitted', true),
+    ]);
+
+    const finishedIds = new Set<string>();
+    const isValidId = (id?: string | null) =>
+      Boolean(id) &&
+      !String(id).startsWith('peserta_cbt_') &&
+      !String(id).startsWith('dummy_');
+
+    (dbHasil || []).forEach((h: any) => {
+      if (isValidId(h?.peserta_id)) finishedIds.add(h.peserta_id);
+    });
+
+    (dbStudents || []).forEach((s: any) => {
+      if (!isValidId(s?.id)) return;
+      const hasScore =
+        (s.final_score !== null && s.final_score !== undefined) ||
+        (s.diagnostic_score !== null && s.diagnostic_score !== undefined && Number(s.diagnostic_score) > 0) ||
+        (s.general_score !== null && s.general_score !== undefined && Number(s.general_score) > 0) ||
+        (s.religious_score !== null && s.religious_score !== undefined && Number(s.religious_score) > 0);
+      if (Boolean(s.test_submitted) || s.status === 'test_completed' || hasScore) {
+        finishedIds.add(s.id);
+      }
+    });
+
+    (dbLogs || []).forEach((l: any) => {
+      if (isValidId(l?.peserta_id) && Boolean(l?.is_submitted)) {
+        finishedIds.add(l.peserta_id);
+      }
+    });
+
+    (passedStudents || []).forEach((s) => {
+      if (!isValidId(s?.id)) return;
+      const hasScore = s.finalScore !== null && s.finalScore !== undefined;
+      if (Boolean(s.testSubmitted) || s.status === 'test_completed' || hasScore) {
+        finishedIds.add(s.id);
+      }
+    });
+
+    return finishedIds.size;
+  } catch (err) {
+    console.warn('fetchCbtFinishedCountSupabase warning:', err);
+    return (passedStudents || []).filter(
+      (s) => Boolean(s.testSubmitted) || s.status === 'test_completed' || (s.finalScore !== null && s.finalScore !== undefined)
+    ).length;
+  }
+}
+
 export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Promise<CbtHasilUjian[]> {
   try {
     const deletedIds = new Set(getDeletedHasilIds());
 
-    // 1. Ambil data hasil ujian & daftar ujian (untuk acuan passing grade) dari Supabase
-    const [{ data: dbHasil, error: hasilErr }, ujianList] = await Promise.all([
+    // 1. Ambil data hasil ujian, daftar ujian (acuan passing grade), & status ujian terbaru siswa dari Supabase
+    const [{ data: dbHasil, error: hasilErr }, ujianList, { data: dbStudents }] = await Promise.all([
       supabase
         .from('hasil_ujian')
         .select('*')
         .order('created_at', { ascending: false }),
       fetchUjianSupabase(),
+      supabase
+        .from('students')
+        .select('id, full_name, registration_number, gender, status, test_submitted, diagnostic_score, general_score, religious_score, final_score, updated_at'),
     ]);
 
-    // 2. Siapkan data students jika passedStudents tidak lengkap
-    let studentList = passedStudents || [];
-    if (studentList.length === 0) {
-      const { data: dbStudents } = await supabase
-        .from('students')
-        .select('*');
-      if (dbStudents && dbStudents.length > 0) {
-        studentList = dbStudents.map((s: any) => ({
-          id: s.id,
-          fullName: s.full_name || s.name || '',
-          registrationNumber: s.registration_number || '',
-          gender: s.gender || 'Laki-laki',
-          diagnosticScore: s.diagnostic_score !== null && s.diagnostic_score !== undefined ? Number(s.diagnostic_score) : undefined,
-          generalScore: s.general_score !== null && s.general_score !== undefined ? Number(s.general_score) : undefined,
-          religiousScore: s.religious_score !== null && s.religious_score !== undefined ? Number(s.religious_score) : undefined,
-          finalScore: s.final_score !== null && s.final_score !== undefined ? Number(s.final_score) : undefined,
-          testSubmitted: Boolean(s.test_submitted),
-          status: s.status,
-          updatedAt: s.updated_at,
-        } as any));
-      }
-    }
-
+    // 2. Gabungkan passedStudents dengan data live Supabase agar tidak tertinggal dari state lokal yang stale
     const studentMap = new Map<string, StudentData>();
-    studentList.forEach((s) => studentMap.set(s.id, s));
+    (passedStudents || []).forEach((s) => {
+      if (s?.id) studentMap.set(s.id, s);
+    });
+    if (Array.isArray(dbStudents) && dbStudents.length > 0) {
+      dbStudents.forEach((s: any) => {
+        if (!s?.id) return;
+        const prev = studentMap.get(s.id);
+        studentMap.set(s.id, {
+          ...(prev || ({} as StudentData)),
+          id: s.id,
+          fullName: s.full_name || s.name || prev?.fullName || '',
+          registrationNumber: s.registration_number || prev?.registrationNumber || '',
+          gender: s.gender || prev?.gender || 'Laki-laki',
+          diagnosticScore:
+            s.diagnostic_score !== null && s.diagnostic_score !== undefined
+              ? Number(s.diagnostic_score)
+              : prev?.diagnosticScore,
+          generalScore:
+            s.general_score !== null && s.general_score !== undefined
+              ? Number(s.general_score)
+              : prev?.generalScore,
+          religiousScore:
+            s.religious_score !== null && s.religious_score !== undefined
+              ? Number(s.religious_score)
+              : prev?.religiousScore,
+          finalScore:
+            s.final_score !== null && s.final_score !== undefined
+              ? Number(s.final_score)
+              : prev?.finalScore,
+          testSubmitted: Boolean(s.test_submitted) || Boolean(prev?.testSubmitted),
+          status: s.status || prev?.status,
+          updatedAt: s.updated_at || prev?.updatedAt,
+        } as StudentData);
+      });
+    }
+    const studentList = Array.from(studentMap.values());
 
     const resultsMap = new Map<string, CbtHasilUjian>();
 
-    // A. Masukkan data riil dari tabel hasil_ujian Supabase (Hanya hasil tes yang dikerjakan siswa)
+    // A. Masukkan data riil dari tabel hasil_ujian Supabase (SSOT utama — jangan disaring oleh tombstone localStorage lama!)
     if (!hasilErr && dbHasil && dbHasil.length > 0) {
       // Bersihkan baris dummy/mock di background jika ada
       const mockIds = dbHasil
@@ -1228,8 +1299,17 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
 
       dbHasil.forEach((item: any) => {
         const pId = item.peserta_id;
-        if (deletedIds.has(item.id) || deletedIds.has(pId)) return;
-        if (item.id?.startsWith('hasil_cbt_') || pId?.startsWith('peserta_cbt_') || pId?.startsWith('dummy_')) return;
+        if (!pId || item.id?.startsWith('hasil_cbt_') || pId?.startsWith('peserta_cbt_') || pId?.startsWith('dummy_')) return;
+
+        // Bersihkan tombstone localStorage basi jika baris hasil benar-benar ada di Supabase
+        if (deletedIds.has(item.id)) {
+          removeDeletedHasilId(item.id);
+          deletedIds.delete(item.id);
+        }
+        if (deletedIds.has(pId)) {
+          removeDeletedHasilId(pId);
+          deletedIds.delete(pId);
+        }
 
         const std = studentMap.get(pId);
         const score = Number(item.nilai_akhir ?? item.nilai_total ?? 0);
@@ -1262,10 +1342,11 @@ export async function fetchMergedCbtResults(passedStudents?: StudentData[]): Pro
     const defaultUjianId = await getValidDatabaseUjianId();
     studentList.forEach((s) => {
       const pId = s.id;
+      if (!pId || pId.startsWith('peserta_cbt_') || pId.startsWith('dummy_')) return;
+      // Untuk fallback students (belum ada baris hasil_ujian), tetap hormati tombstone hapus manual jika admin tidak mereset skor
       if (deletedIds.has(pId) || deletedIds.has(`std_res_${pId}`)) return;
-      if (pId.startsWith('peserta_cbt_') || pId.startsWith('dummy_')) return;
 
-      // Siswa HARUS benar-benar telah submit ujian CBT (bukan hanya status registrasi/kelas)
+      // Siswa HARUS benar-benar telah submit ujian CBT atau memiliki nilai ujian nyata
       const hasReallySubmitted = Boolean(s.testSubmitted) || s.status === 'test_completed';
       const hasRealFinal = s.finalScore !== null && s.finalScore !== undefined && Number(s.finalScore) >= 0;
       const hasComponentScores =
