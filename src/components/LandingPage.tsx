@@ -11,6 +11,7 @@ import { SchoolLogo } from './SchoolLogo';
 import { RealtimeQuotaSection } from './landing/RealtimeQuotaSection';
 import { BrochureSection } from './landing/BrochureSection';
 import { ExtracurricularSection } from './ExtracurricularSection';
+import { RegistrationFlowSection } from './RegistrationFlowSection';
 import { DEFAULT_EXTRACURRICULARS } from '../data/initialData';
 import {
   downloadBrochureFile,
@@ -477,8 +478,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center text-[9px] font-bold shrink-0">8</span>
-                      <span className="text-[11px]">Panitia verifikasi pembayaran BAM dan penepatan kelas</span>
+                      <span className="text-[11px]">Panitia verifikasi pembayaran BAM dan penempatan kelas</span>
                     </div>
+                  </div>
+                  <div className="pt-1 border-t border-slate-700/70">
+                    <a
+                      href="#alur-pendaftaran"
+                      className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 transition-colors"
+                    >
+                      <span>Lihat flowchart alur pendaftaran</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </a>
                   </div>
                 </div>
 
@@ -502,6 +512,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </div>
       </section>
+
+      {/* SEKSI FLOWCHART ALUR PENDAFTARAN 8 TAHAP (DI ATAS) */}
+      <RegistrationFlowSection
+        schoolName={schoolInfo.name}
+        academicYear={schoolInfo.academicYear}
+        onOpenRegister={() => onOpenAuth('register')}
+      />
 
       {/* SEKSI STATUS KUOTA & PENDAFTAR REALTIME */}
       {(websiteConfig?.showQuotaSection ?? true) && (
